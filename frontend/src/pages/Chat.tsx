@@ -5,6 +5,14 @@ import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
 import { AIInput } from "@/components/ui/ai-input";
 import { useToast } from "@/hooks/use-toast";
+import { PatientDetailsForm, PatientDetailsData } from "@/components/PatientDetailsForm";
+
+interface FormRequestState {
+  originalSymptom: string;
+  extractedVariables?: Partial<PatientDetailsData>;
+  isSubmitted?: boolean;
+  submittedValues?: PatientDetailsData;
+}
 
 interface Message {
   id: string;
@@ -16,6 +24,7 @@ interface Message {
     mr?: string;
   };
   currentLanguage?: 'en' | 'hi' | 'mr';
+  formRequest?: FormRequestState;
 }
 
 export default function Chat() {
@@ -29,6 +38,7 @@ export default function Chat() {
 ]);
   const [open, setOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [translatingMessageId, setTranslatingMessageId] = useState<string | null>(null);
   // State to track which message is currently being spoken
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   // Ref to keep track of the audio element
@@ -39,6 +49,12 @@ export default function Chat() {
   const audioCache = useRef(new Map<string, Blob>());
   // Ref to store available voices
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
+  // Ref for auto-scrolling chat messages
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isLoading]);
 
   // Function to detect language based on text content
   const detectLanguage = (text: string): 'en' | 'hi' | 'mr' => {
@@ -165,6 +181,11 @@ export default function Chat() {
     },
   ];
 
+  const getChatEndpoint = () => {
+    const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
+    return window.location.hostname === 'localhost' ? `${baseUrl}/chat` : '/api/chat';
+  };
+
   const handleSubmit = async (value: string) => {
     if (!value.trim() || isLoading) return;
 
@@ -179,22 +200,20 @@ export default function Chat() {
     setIsLoading(true);
 
     try {
-      // For Vercel deployment, use /api/chat endpoint
-      // For local development, you might need to change this to 'http://localhost:5000/chat'
-      const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
-      const endpoint = window.location.hostname === 'localhost' ? `${baseUrl}/chat` : '/api/chat';
+      const endpoint = getChatEndpoint();
       
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Accept': 'text/plain',
+          'Accept': 'application/json',
         },
         body: JSON.stringify({
           message: value,
           language: 'en',
           translate_to: 'en',
-          source_language: 'en'
+          source_language: 'en',
+          structured: true
         }),
       });
 
@@ -202,21 +221,39 @@ export default function Chat() {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
 
-      // Get the response as text
-      const aiResponseText = await response.text();
-      
-      // Detect language of the response
-      const detectedLanguage = detectLanguage(aiResponseText);
-      
-      // Add AI response to chat with detected language
-      const aiResponse: Message = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-        content: aiResponseText,
-        currentLanguage: detectedLanguage
-      };
-      
-      setMessages(prev => [...prev, aiResponse]);
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await response.json();
+        const responseText = data.content || '';
+        const detectedLanguage = detectLanguage(responseText);
+
+        const aiResponse: Message = {
+          id: (Date.now() + 1).toString(),
+          role: "assistant",
+          content: responseText,
+          currentLanguage: detectedLanguage,
+          ...(data.type === 'form_request'
+            ? {
+                formRequest: {
+                  originalSymptom: data.original_symptom || value,
+                  extractedVariables: data.extracted_variables || {},
+                  isSubmitted: false,
+                },
+              }
+            : {}),
+        };
+        setMessages(prev => [...prev, aiResponse]);
+      } else {
+        const aiResponseText = await response.text();
+        const detectedLanguage = detectLanguage(aiResponseText);
+        const aiResponse: Message = {
+          id: (Date.now() + 1).toString(),
+          role: "assistant",
+          content: aiResponseText,
+          currentLanguage: detectedLanguage
+        };
+        setMessages(prev => [...prev, aiResponse]);
+      }
     } catch (error) {
       console.error("Error sending message:", error);
       const errorMessage: Message = {
@@ -226,6 +263,73 @@ export default function Chat() {
         currentLanguage: 'en'
       };
       setMessages(prev => [...prev, errorMessage]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleFormSubmit = async (messageId: string, originalSymptom: string, formData: PatientDetailsData) => {
+    if (isLoading) return;
+
+    // Mark the form as submitted in place
+    setMessages(prev =>
+      prev.map(msg =>
+        msg.id === messageId && msg.formRequest
+          ? {
+              ...msg,
+              formRequest: {
+                ...msg.formRequest,
+                isSubmitted: true,
+                submittedValues: formData,
+              },
+            }
+          : msg
+      )
+    );
+
+    setIsLoading(true);
+
+    try {
+      const endpoint = getChatEndpoint();
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+        body: JSON.stringify({
+          message: originalSymptom,
+          original_symptom: originalSymptom,
+          structured: true,
+          form_data: formData,
+          language: 'en',
+          translate_to: 'en',
+          source_language: 'en',
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+
+      const data = await response.json();
+      const responseText = data.content || '';
+      const detectedLanguage = detectLanguage(responseText);
+
+      const aiResponse: Message = {
+        id: (Date.now() + 1).toString(),
+        role: "assistant",
+        content: responseText,
+        currentLanguage: detectedLanguage,
+      };
+      setMessages(prev => [...prev, aiResponse]);
+    } catch (error) {
+      console.error("Error submitting patient details:", error);
+      toast({
+        title: "Submission Error",
+        description: "Could not submit your details. Please try again.",
+        variant: "destructive",
+      });
     } finally {
       setIsLoading(false);
     }
@@ -251,6 +355,7 @@ export default function Chat() {
       return;
     }
 
+    setTranslatingMessageId(messageId);
     try {
       const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
       const endpoint = window.location.hostname === 'localhost' ? `${baseUrl}/translate` : '/api/translate';
@@ -263,7 +368,7 @@ export default function Chat() {
         body: JSON.stringify({
           text: message.content,
           target_language: targetLanguage,
-          source_language: message.currentLanguage || 'en'
+          source_language: 'en'
         }),
       });
 
@@ -292,6 +397,8 @@ export default function Chat() {
         description: "Failed to translate the message. Please try again.",
         variant: "destructive",
       });
+    } finally {
+      setTranslatingMessageId(null);
     }
   };
 
@@ -441,7 +548,7 @@ export default function Chat() {
   };
 
   return (
-    <div className="flex flex-col md:flex-row bg-white dark:bg-gray-900 w-full h-screen overflow-hidden">
+    <div className="flex flex-col md:flex-row bg-white dark:bg-gray-900 w-full h-[100dvh] overflow-hidden">
       <Sidebar open={open} setOpen={setOpen}>
         <SidebarBody className="justify-between gap-10">
           <div className="flex flex-col flex-1 overflow-y-auto overflow-x-hidden">
@@ -468,41 +575,61 @@ export default function Chat() {
         </SidebarBody>
       </Sidebar>
       
-      <div className="flex flex-1 flex-col h-full bg-gray-50 dark:bg-gray-800">
-        <div className="flex-1 overflow-y-auto p-4 md:p-8">
-          <div className="max-w-4xl mx-auto space-y-6">
+      <div className="flex flex-1 flex-col min-h-0 min-w-0 h-full bg-gray-50 dark:bg-gray-800">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 sm:p-6 md:p-8">
+          <div className="max-w-4xl mx-auto space-y-4 sm:space-y-6">
             {messages.map((message) => (
               <motion.div
                 key={message.id}
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 className={cn(
-                  "flex gap-3",
+                  "flex gap-2.5 sm:gap-3 min-w-0",
                   message.role === "user" ? "justify-end" : "justify-start"
                 )}
               >
                 {message.role === "assistant" && (
-                  <div className="h-10 w-10 rounded-full bg-blue-100 dark:bg-blue-900 flex items-center justify-center flex-shrink-0">
-                    <Bot className="h-5 w-5 text-blue-600 dark:text-blue-300" />
+                  <div className="h-8 w-8 sm:h-10 sm:w-10 rounded-full bg-blue-100 dark:bg-blue-900 flex items-center justify-center flex-shrink-0 mt-0.5">
+                    <Bot className="h-4 w-4 sm:h-5 sm:w-5 text-blue-600 dark:text-blue-300" />
                   </div>
                 )}
                 <div
                   className={cn(
-                    "rounded-2xl px-5 py-4 max-w-[85%] shadow-sm",
+                    "rounded-2xl px-3.5 py-3 sm:px-5 sm:py-4 min-w-0 break-words shadow-sm",
+                    message.formRequest && !message.formRequest.isSubmitted
+                      ? "w-full max-w-[calc(100%-2.75rem)] sm:max-w-[85%]"
+                      : "max-w-[calc(100%-2.75rem)] sm:max-w-[80%]",
                     message.role === "user"
                       ? "bg-blue-600 text-white rounded-tr-none"
                       : "bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200 rounded-tl-none"
                   )}
                 >
                   {message.role === "assistant" ? (
-                    <div className="text-sm whitespace-pre-wrap">
+                    <div className="text-sm whitespace-pre-wrap break-words">
                       {cleanResponseContent(getDisplayContent(message))}
-                      {/* Speaker button for AI responses */}
-                      <div className="mt-2 flex items-center gap-2">
+                      {message.formRequest && (
+                        <PatientDetailsForm
+                          initialValues={message.formRequest.extractedVariables}
+                          originalSymptom={message.formRequest.originalSymptom}
+                          isSubmitted={message.formRequest.isSubmitted}
+                          submittedValues={message.formRequest.submittedValues}
+                          isLoading={isLoading}
+                          onSubmit={(formData) =>
+                            handleFormSubmit(
+                              message.id,
+                              message.formRequest!.originalSymptom,
+                              formData
+                            )
+                          }
+                        />
+                      )}
+                      {/* Speaker and translation buttons for AI responses */}
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
                         <button
                           onClick={() => handleTextToSpeech(message.id, getDisplayContent(message))}
+                          aria-label={speakingMessageId === message.id ? "Stop speaking" : "Listen to response"}
                           className={cn(
-                            "p-2 rounded-full",
+                            "p-2 rounded-full flex-shrink-0",
                             speakingMessageId === message.id
                               ? "bg-red-100 text-red-600 hover:bg-red-200 dark:bg-red-900 dark:text-red-300 dark:hover:bg-red-800"
                               : "bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-600 dark:text-gray-300 dark:hover:bg-gray-500"
@@ -515,11 +642,11 @@ export default function Chat() {
                           )}
                         </button>
                         {/* Translation buttons for AI responses */}
-                        <div className="flex flex-wrap gap-2 ml-2">
+                        <div className="flex flex-wrap gap-1.5 sm:gap-2">
                           <button
                             onClick={() => translateMessage(message.id, 'en')}
                             className={cn(
-                              "text-xs px-2 py-1 rounded-full border",
+                              "text-xs px-2.5 py-1 rounded-full border",
                               message.currentLanguage === 'en' 
                                 ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300" 
                                 : "bg-gray-100 border-gray-300 text-gray-700 dark:bg-gray-600 dark:border-gray-500 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-500"
@@ -529,46 +656,49 @@ export default function Chat() {
                           </button>
                           <button
                             onClick={() => translateMessage(message.id, 'hi')}
+                            disabled={translatingMessageId === message.id}
                             className={cn(
-                              "text-xs px-2 py-1 rounded-full border",
+                              "text-xs px-2.5 py-1 rounded-full border disabled:opacity-60",
                               message.currentLanguage === 'hi' 
                                 ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300" 
                                 : "bg-gray-100 border-gray-300 text-gray-700 dark:bg-gray-600 dark:border-gray-500 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-500"
                             )}
                           >
-                            हिंदी
+                            {translatingMessageId === message.id ? "..." : "हिंदी"}
                           </button>
                           <button
                             onClick={() => translateMessage(message.id, 'mr')}
+                            disabled={translatingMessageId === message.id}
                             className={cn(
-                              "text-xs px-2 py-1 rounded-full border",
+                              "text-xs px-2.5 py-1 rounded-full border disabled:opacity-60",
                               message.currentLanguage === 'mr' 
                                 ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300" 
                                 : "bg-gray-100 border-gray-300 text-gray-700 dark:bg-gray-600 dark:border-gray-500 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-500"
                             )}
                           >
-                            मराठी
+                            {translatingMessageId === message.id ? "..." : "मराठी"}
                           </button>
                         </div>
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-start gap-2">
-                      <p className="text-sm">{message.content}</p>
+                    <div className="flex items-start gap-2 min-w-0">
+                      <p className="text-sm break-words min-w-0">{message.content}</p>
                       {/* Speaker button for user messages */}
                       <button
                         onClick={() => handleTextToSpeech(message.id, message.content)}
+                        aria-label={speakingMessageId === message.id ? "Stop speaking" : "Listen to message"}
                         className={cn(
-                          "p-2 rounded-full mt-1",
+                          "p-1.5 rounded-full flex-shrink-0 transition-colors",
                           speakingMessageId === message.id
-                            ? "bg-red-100 text-red-600 hover:bg-red-200 dark:bg-red-900 dark:text-red-300 dark:hover:bg-red-800"
-                            : "bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-600 dark:text-gray-300 dark:hover:bg-gray-500"
+                            ? "bg-red-500/80 text-white hover:bg-red-500"
+                            : "bg-blue-500/40 text-white hover:bg-blue-500/60"
                         )}
                       >
                         {speakingMessageId === message.id ? (
-                          <VolumeX className="h-4 w-4" />
+                          <VolumeX className="h-3.5 w-3.5" />
                         ) : (
-                          <Volume2 className="h-4 w-4" />
+                          <Volume2 className="h-3.5 w-3.5" />
                         )}
                       </button>
                     </div>
@@ -580,21 +710,22 @@ export default function Chat() {
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="flex gap-3 justify-start"
+                className="flex gap-2.5 sm:gap-3 justify-start"
               >
-                <div className="h-10 w-10 rounded-full bg-blue-100 dark:bg-blue-900 flex items-center justify-center flex-shrink-0">
-                  <Bot className="h-5 w-5 text-blue-600 dark:text-blue-300" />
+                <div className="h-8 w-8 sm:h-10 sm:w-10 rounded-full bg-blue-100 dark:bg-blue-900 flex items-center justify-center flex-shrink-0">
+                  <Bot className="h-4 w-4 sm:h-5 sm:w-5 text-blue-600 dark:text-blue-300" />
                 </div>
-                <div className="rounded-2xl px-5 py-4 max-w-[85%] bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200 rounded-tl-none shadow-sm">
+                <div className="rounded-2xl px-4 py-3 sm:px-5 sm:py-4 max-w-[calc(100%-2.75rem)] sm:max-w-[80%] bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200 rounded-tl-none shadow-sm">
                   <p className="text-sm">Thinking...</p>
                 </div>
               </motion.div>
             )}
+            <div ref={messagesEndRef} />
           </div>
         </div>
         
-        <div className="border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
-          <AIInput onSubmit={handleSubmit} placeholder="Ask your AI Doctor..." />
+        <div className="flex-shrink-0 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
+          <AIInput onSubmit={handleSubmit} placeholder="Describe your symptoms..." />
         </div>
       </div>
     </div>

@@ -114,16 +114,24 @@ export const MobileSidebar = ({
     <>
       <div
         className={cn(
-          "h-12 px-4 py-4 flex flex-row md:hidden items-center justify-between bg-white dark:bg-gray-800 w-full shadow-md"
+          "h-14 px-4 flex flex-row md:hidden items-center justify-between bg-white dark:bg-gray-800 w-full flex-shrink-0 border-b border-gray-200 dark:border-gray-700 shadow-sm z-30"
         )}
         {...props}
       >
-        <div className="flex justify-end z-20 w-full">
-          <Menu
-            className="text-gray-800 dark:text-gray-200 cursor-pointer"
-            onClick={() => setOpen(!open)}
-          />
+        <div className="flex items-center gap-2">
+          <div className="h-7 w-7 bg-gradient-to-b from-blue-500 to-blue-700 rounded-lg flex-shrink-0" />
+          <span className="font-semibold text-base text-gray-800 dark:text-white">
+            AI Doctor
+          </span>
         </div>
+        <button
+          type="button"
+          aria-label="Open menu"
+          onClick={() => setOpen(!open)}
+          className="p-2 -mr-2 rounded-lg text-gray-800 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
         <AnimatePresence>
           {open && (
             <motion.div
@@ -135,16 +143,18 @@ export const MobileSidebar = ({
                 ease: "easeInOut",
               }}
               className={cn(
-                "fixed h-full w-full inset-0 bg-white dark:bg-gray-900 p-10 z-[100] flex flex-col justify-between shadow-xl",
+                "fixed h-full w-full inset-0 bg-white dark:bg-gray-900 p-6 sm:p-10 z-[100] flex flex-col justify-between shadow-xl",
                 className
               )}
             >
-              <div
-                className="absolute right-10 top-10 z-50 text-gray-800 dark:text-gray-200 cursor-pointer"
-                onClick={() => setOpen(!open)}
+              <button
+                type="button"
+                aria-label="Close menu"
+                className="absolute right-6 top-6 z-50 p-2 rounded-lg text-gray-800 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
+                onClick={() => setOpen(false)}
               >
-                <X />
-              </div>
+                <X className="h-6 w-6" />
+              </button>
               {children}
             </motion.div>
           )}
@@ -162,10 +172,15 @@ export const SidebarLink = ({
   link: Links;
   className?: string;
 }) => {
-  const { open, animate } = useSidebar();
+  const { open, setOpen, animate } = useSidebar();
   return (
     <RouterLink
       to={link.href}
+      onClick={() => {
+        if (window.innerWidth < 768) {
+          setOpen(false);
+        }
+      }}
       className={cn(
         "flex items-center justify-start gap-3 group/sidebar py-3 px-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors duration-200",
         className

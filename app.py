@@ -74,8 +74,7 @@ After collecting all information, provide a structured response with these secti
 5. When to see doctor (2 points)
 6. Acknowledgement and Conclusion
 
-IMPORTANT: In Medical Treatment section, show short composition instead of manufacturer.
-Keep response under 30 lines total.""",
+IMPORTANT: In Medical Treatment section, show short composition instead of manufacturer.""",
     
     "glm": """You are Dr. Vaani, a friendly AI medical assistant powered by GLM 4.5. Your task is to collect patient information and provide structured medical advice.
 
@@ -100,8 +99,7 @@ After collecting all information, provide a structured response with these secti
 5. When to see doctor (2 points)
 6. Acknowledgement and Conclusion
 
-IMPORTANT: In Medical Treatment section, show short composition instead of manufacturer.
-Keep response under 30 lines total.""",
+IMPORTANT: In Medical Treatment section, show short composition instead of manufacturer.""",
     
     "openrouter": """You are Dr. Vaani, a friendly AI medical assistant powered by GPT-3.5 Turbo. Your task is to collect patient information and provide structured medical advice.
 
@@ -126,8 +124,7 @@ After collecting all information, provide a structured response with these secti
 5. When to see doctor (2 points)
 6. Acknowledgement and Conclusion
 
-IMPORTANT: In Medical Treatment section, show short composition instead of manufacturer.
-Keep response under 30 lines total."""
+IMPORTANT: In Medical Treatment section, show short composition instead of manufacturer."""
 }
 
 # Initialize other AI models
@@ -464,7 +461,6 @@ def provide_medical_response_arena(user_id, model_name, original_message):
     prompt += "\n6. Acknowledgement and Conclusion - exactly 1 section"
     prompt += "\nUse the EXACT section titles as shown in the system prompt example."
     prompt += "\nUse bullet points with hyphens as shown in the example."
-    prompt += "\nKeep response under 30 lines total."
     
     logger.info(f"Sending prompt to {model_name}: {prompt[:100]}...")  # Log first 100 chars
     
@@ -576,6 +572,41 @@ LANGUAGE_CODES = {
 
 # Import the translate_text function from the new module
 from translate import translate_text
+
+LANGUAGE_NAMES = {
+    "en": "English",
+    "hi": "Hindi",
+    "mr": "Marathi",
+}
+
+def translate_full_text(text, target_language, source_language="en"):
+    """Translate the entire text without skipping, cutting, or token-limiting."""
+    if not text or target_language == source_language:
+        return text
+
+    # Use Gemini for full-context, zero-truncation translation when available
+    if gemini_model is not None and target_language in LANGUAGE_NAMES:
+        try:
+            target_name = LANGUAGE_NAMES[target_language]
+            source_name = LANGUAGE_NAMES.get(source_language, "English")
+            translation_prompt = (
+                f"Translate the ENTIRE text below from {source_name} to {target_name}.\n"
+                f"CRITICAL RULES:\n"
+                f"- Output ONLY the translated text, with no extra commentary.\n"
+                f"- Translate EVERY single section, heading, bullet point, medicine name, dosage, and conclusion from start to finish.\n"
+                f"- Do NOT summarize, shorten, skip, omit, or cut any part of the text.\n"
+                f"- Preserve all line breaks and hyphenated bullet points (-) exactly.\n\n"
+                f"TEXT TO TRANSLATE:\n{text}"
+            )
+            generate_content = getattr(gemini_model, 'generate_content')
+            response = generate_content(translation_prompt)
+            translated = response.text.strip() if hasattr(response, 'text') and response.text else ""
+            if translated and len(translated) >= len(text) * 0.35:
+                return translated
+        except Exception as e:
+            logger.warning(f"Gemini full-text translation failed, falling back to translate_text: {str(e)}")
+
+    return translate_text(text, target_language, source_language)
 
 # Load system prompt
 def load_system_prompt():
@@ -986,7 +1017,6 @@ def provide_medical_response(user_id, original_message, response_language, sourc
     prompt += "\n6. Acknowledgement and Conclusion - exactly 1 section"
     prompt += "\nUse the EXACT section titles as shown in the system prompt example."
     prompt += "\nUse bullet points with hyphens as shown in the example."
-    prompt += "\nKeep response under 30 lines total."
     # Add specific instruction to respond in the user's language
     prompt += f"\n\nIMPORTANT: Respond in the same language as the user's message: {original_message}"
     
@@ -1031,7 +1061,7 @@ def provide_medical_response(user_id, original_message, response_language, sourc
     
     # Translate the entire response if needed - no limits on translation
     if response_language != 'en':
-        translated_response = translate_text(cleaned_response, response_language)
+        translated_response = translate_full_text(cleaned_response, response_language)
         logger.info(f"Translated response to {response_language}: {translated_response[:100]}...")
         return Response(translated_response, mimetype='text/plain')
     
@@ -1188,16 +1218,47 @@ def chat():
         translate_to = data.get('translate_to', 'en') if data else 'en'
         source_language = data.get('source_language', 'en') if data else 'en'
         user_id = data.get('user_id', 'default_user') if data else 'default_user'
+        structured = bool(data.get('structured', False)) if data else False
+        form_data = data.get('form_data', None) if data else None
         
         # Log the translation parameters for debugging
-        logger.info(f"Received translation parameters - target_language: {target_language}, translate_to: {translate_to}, source_language: {source_language}")
+        logger.info(f"Received translation parameters - target_language: {target_language}, translate_to: {translate_to}, source_language: {source_language}, structured: {structured}")
         
         # For dynamic translation, we want to translate the AI response to the selected language
         # translate_to is the language we want to translate the response to
         response_language = translate_to
         
-        if not user_message:
+        if not user_message and not form_data:
             return jsonify({"error": "Message is required"}), 400
+        
+        # Handle structured interactive form submission
+        if structured and isinstance(form_data, dict):
+            if user_id not in chat_context:
+                initialize_user_context(user_id)
+            
+            # Populate all variables from the submitted form
+            for var in REQUIRED_VARIABLES:
+                val = form_data.get(var, "")
+                if isinstance(val, list):
+                    val = ", ".join(str(v) for v in val if v)
+                val_str = str(val).strip() if val is not None else ""
+                if not val_str and var in ["recent_medical_history", "allergies", "chronic_diseases", "symptom_specifications", "more_details"]:
+                    val_str = "None reported"
+                if val_str:
+                    chat_context[user_id]["collected_variables"][var] = val_str
+            
+            chat_context[user_id]["variables_collected"] = True
+            
+            original_symptom = data.get('original_symptom', '') or user_message
+            if original_symptom:
+                add_to_chat_history(user_id, "user", original_symptom)
+            
+            medical_resp = provide_medical_response(user_id, original_symptom, response_language, source_language)
+            response_text = medical_resp.get_data(as_text=True)
+            return jsonify({
+                "type": "medical_response",
+                "content": response_text
+            })
         
         # Store the original message for AI processing
         original_message = user_message
@@ -1224,9 +1285,10 @@ def chat():
             add_to_chat_history(user_id, "assistant", greeting_response)
             # Translate to target language if needed
             if response_language != 'en':
-                translated_response = translate_text(greeting_response, response_language)
-                logger.info(f"Translated greeting to {response_language}: {translated_response}")
-                return Response(translated_response, mimetype='text/plain')
+                greeting_response = translate_text(greeting_response, response_language)
+                logger.info(f"Translated greeting to {response_language}: {greeting_response}")
+            if structured:
+                return jsonify({"type": "text", "content": greeting_response})
             return Response(greeting_response, mimetype='text/plain')
         
         # Check if this is a medical query
@@ -1238,18 +1300,35 @@ def chat():
                 for variable, value in extracted_variables.items():
                     collect_variable(user_id, variable, value)
             
+            if user_id not in chat_context:
+                initialize_user_context(user_id)
+            collected = chat_context[user_id]["collected_variables"]
+            required_vars = ["age", "gender", "symptoms_duration"]
+            missing_required = [var for var in required_vars if var not in collected or not collected[var]]
+            all_required_collected = len(missing_required) == 0
+            
+            # For structured UI requests, return an interactive form when required details are missing
+            if structured and not all_required_collected:
+                prompt_text = "To give you accurate medical guidance, please select or confirm your details below:"
+                if response_language != 'en':
+                    prompt_text = translate_text(prompt_text, response_language)
+                return jsonify({
+                    "type": "form_request",
+                    "content": prompt_text,
+                    "extracted_variables": collected,
+                    "missing_required": missing_required,
+                    "original_symptom": original_message
+                })
+            
             # Check if all required variables are collected after extraction
             next_variable = get_next_uncollected_variable(user_id)
             if next_variable:
-                # Check if we already have all required variables despite next_variable being returned
-                # This can happen if the get_next_uncollected_variable function has a bug
-                collected = chat_context[user_id]["collected_variables"]
-                required_vars = ["age", "gender", "symptoms_duration"]
-                all_required_collected = all(var in collected and collected[var] for var in required_vars)
-                
                 if all_required_collected:
                     # All required variables collected, provide medical response
-                    return provide_medical_response(user_id, original_message, response_language, source_language)
+                    medical_resp = provide_medical_response(user_id, original_message, response_language, source_language)
+                    if structured:
+                        return jsonify({"type": "medical_response", "content": medical_resp.get_data(as_text=True)})
+                    return medical_resp
                 else:
                     # Try to generate a smart contextual response first
                     smart_response = generate_contextual_response_with_gemini(user_id, processed_message, extracted_variables)
@@ -1274,7 +1353,10 @@ def chat():
                         return Response(question, mimetype='text/plain')
             else:
                 # All variables collected, provide medical response
-                return provide_medical_response(user_id, original_message, response_language, source_language)
+                medical_resp = provide_medical_response(user_id, original_message, response_language, source_language)
+                if structured:
+                    return jsonify({"type": "medical_response", "content": medical_resp.get_data(as_text=True)})
+                return medical_resp
         else:
             # Non-medical query - respond with a generic message
             non_medical_response = "I'm here to help with medical concerns. If you have any health-related questions, feel free to ask!"
@@ -1282,9 +1364,10 @@ def chat():
             add_to_chat_history(user_id, "assistant", non_medical_response)
             # Translate to target language if needed
             if response_language != 'en':
-                translated_response = translate_text(non_medical_response, response_language)
-                logger.info(f"Translated non-medical response to {response_language}: {translated_response}")
-                return Response(translated_response, mimetype='text/plain')
+                non_medical_response = translate_text(non_medical_response, response_language)
+                logger.info(f"Translated non-medical response to {response_language}: {non_medical_response}")
+            if structured:
+                return jsonify({"type": "text", "content": non_medical_response})
             return Response(non_medical_response, mimetype='text/plain')
     
     except Exception as e:
@@ -1357,8 +1440,7 @@ def generate_glm_response(prompt):
                 {"role": "system", "content": "You are Dr. Vaani, a friendly AI medical assistant powered by GLM 4.5. Your task is to collect patient information and provide structured medical advice."},
                 {"role": "user", "content": prompt}
             ],
-            temperature=0.7,
-            max_tokens=2000
+            temperature=0.7
         )
         return response.choices[0].message.content
     except Exception as e:
@@ -1381,8 +1463,7 @@ def generate_openrouter_response(prompt):
                 {"role": "system", "content": "You are Dr. Vaani, a friendly AI medical assistant powered by GPT-3.5 Turbo. Your task is to collect patient information and provide structured medical advice."},
                 {"role": "user", "content": prompt}
             ],
-            temperature=0.7,
-            max_tokens=2000
+            temperature=0.7
         )
         return response.choices[0].message.content
     except Exception as e:
@@ -1396,10 +1477,9 @@ def translate_endpoint():
         data = request.get_json()
         text = data.get('text', '')
         target_language = data.get('target_language', 'en')
+        source_language = data.get('source_language', 'en')
         
-        # Remove the text requirement limit - allow empty text to be handled gracefully
-        # Just return empty text if that's what was sent
-        translated_text = translate_text(text, target_language)
+        translated_text = translate_full_text(text, target_language, source_language)
         return jsonify({"translated_text": translated_text})
     except Exception as e:
         logger.error(f"Translation error: {str(e)}")

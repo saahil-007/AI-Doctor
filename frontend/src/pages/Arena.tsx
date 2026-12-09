@@ -542,7 +542,7 @@ export default function Arena() {
   ];
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-background">
+    <div className="flex flex-col md:flex-row h-[100dvh] w-full overflow-hidden bg-background">
       <Sidebar open={open} setOpen={setOpen}>
         <SidebarBody className="justify-between gap-10">
           <div className="flex flex-col flex-1 overflow-y-auto overflow-x-hidden">
@@ -568,19 +568,19 @@ export default function Arena() {
         </SidebarBody>
       </Sidebar>
 
-      <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+      <div className="flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden">
         {/* Header with scroll sync toggle */}
         <motion.div 
           initial={{ opacity: 0, y: -20 }}
           animate={{ opacity: 1, y: 0 }}
-          className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 px-6 py-4 border-b border-border bg-card/50 backdrop-blur-sm"
+          className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-4 border-b border-border bg-card/50 backdrop-blur-sm flex-shrink-0"
         >
           <div>
-            <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
-              <ArrowLeftRight className="h-6 w-6 text-primary" />
+            <h1 className="text-xl sm:text-2xl font-bold text-foreground flex items-center gap-2">
+              <ArrowLeftRight className="h-5 w-5 sm:h-6 sm:w-6 text-primary" />
               AI Doctor Arena
             </h1>
-            <p className="text-sm text-muted-foreground mt-1">Compare medical AI responses in real-time</p>
+            <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">Compare medical AI responses in real-time</p>
           </div>
           <div className="flex items-center gap-3 bg-muted/50 rounded-lg px-4 py-2">
             <Label htmlFor="scroll-sync" className="text-sm font-medium text-foreground cursor-pointer">
@@ -616,7 +616,7 @@ export default function Arena() {
               initial={{ opacity: 0, x: -20 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{ delay: 0.2 }}
-              className="min-h-full border-l border-border"
+              className="min-h-full border-t md:border-t-0 md:border-l border-border"
             >
               <ArenaColumn
                 model={model2}
@@ -631,7 +631,7 @@ export default function Arena() {
               initial={{ opacity: 0, x: -20 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{ delay: 0.3 }}
-              className="min-h-full border-l border-border"
+              className="min-h-full border-t md:border-t-0 lg:border-l border-border"
             >
               <ArenaColumn
                 model={model3}
@@ -650,7 +650,7 @@ export default function Arena() {
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.4 }}
-          className="border-t border-border bg-gradient-to-b from-card/50 to-card backdrop-blur-sm p-4 shadow-lg"
+          className="flex-shrink-0 border-t border-border bg-gradient-to-b from-card/50 to-card backdrop-blur-sm shadow-lg"
         >
           <AIInput
             placeholder="Ask a medical question to compare all AI models..."

@@ -9,32 +9,32 @@ const Index = () => {
   const navigate = useNavigate();
 
   return (
-    <div className="w-full min-h-screen bg-black/[0.96] relative overflow-hidden">
+    <div className="w-full min-h-[100dvh] bg-black/[0.96] relative overflow-x-hidden">
       <Spotlight
         className="-top-40 left-0 md:left-60 md:-top-20"
         fill="white"
       />
       
-      <div className="flex flex-col lg:flex-row h-screen">
+      <div className="flex flex-col lg:flex-row min-h-[100dvh] lg:h-[100dvh]">
         {/* Left content */}
-        <div className="flex-1 p-8 md:p-16 relative z-10 flex flex-col justify-center">
+        <div className="flex-1 p-6 sm:p-10 md:p-16 relative z-10 flex flex-col justify-center">
           <div className="max-w-2xl">
-            <div className="flex items-center gap-3 mb-8">
+            <div className="flex items-center gap-3 mb-5 sm:mb-8">
               <Sparkles className="w-5 h-5 text-cyan-400" />
-              <span className="text-cyan-400 text-sm font-semibold tracking-wide uppercase">AI-Powered Healthcare</span>
+              <span className="text-cyan-400 text-xs sm:text-sm font-semibold tracking-wide uppercase">AI-Powered Healthcare</span>
             </div>
             
-            <h1 className="text-6xl md:text-8xl font-extrabold bg-clip-text text-transparent bg-gradient-to-br from-white via-neutral-100 to-neutral-400 mb-8 leading-tight">
+            <h1 className="text-4xl sm:text-6xl md:text-8xl font-extrabold bg-clip-text text-transparent bg-gradient-to-br from-white via-neutral-100 to-neutral-400 mb-5 sm:mb-8 leading-tight">
               AI Doctor
             </h1>
             
-            <p className="text-xl md:text-2xl text-neutral-200 mb-10 max-w-xl leading-relaxed font-light">
+            <p className="text-base sm:text-xl md:text-2xl text-neutral-200 mb-8 sm:mb-10 max-w-xl leading-relaxed font-light">
               Experience the future of healthcare with our intelligent AI assistant. 
               Get instant medical insights, personalized health advice, and 24/7 support 
               powered by advanced artificial intelligence.
             </p>
 
-            <div className="flex flex-col sm:flex-row gap-5">
+            <div className="flex flex-col sm:flex-row gap-4 sm:gap-5">
               <Button
                 size="lg"
                 onClick={() => navigate("/chat")}
@@ -56,7 +56,7 @@ const Index = () => {
         </div>
 
         {/* Right content - 3D Scene */}
-        <div className="flex-1 relative min-h-[400px] lg:min-h-0">
+        <div className="flex-1 relative min-h-[300px] sm:min-h-[400px] lg:min-h-0">
           <SplineScene 
             scene="https://prod.spline.design/kZDDjO5HuC9GJUM2/scene.splinecode"
             className="w-full h-full"
