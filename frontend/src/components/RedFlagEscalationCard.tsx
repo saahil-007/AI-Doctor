@@ -1,0 +1,405 @@
+import React, { useEffect, useState } from "react";
+import {
+  AlertOctagon,
+  CheckCircle2,
+  Clock,
+  Copy,
+  FileText,
+  PhoneCall,
+  Printer,
+  X,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { PatientDetailsData } from "./PatientDetailsForm";
+
+interface RedFlagEscalationCardProps {
+  messageId: string;
+  originalSymptom?: string;
+  patientDetails?: Partial<PatientDetailsData>;
+  medicines?: string[];
+}
+
+const TIMER_STORAGE_KEY = "ai_doctor_escalation_timers_v1";
+const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
+
+interface TimerRecord {
+  startedAt: number;
+  expiresAt: number;
+  status: "active" | "resolved" | "worsened";
+}
+
+function loadTimer(messageId: string): TimerRecord | null {
+  try {
+    const raw = localStorage.getItem(TIMER_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw);
+    return map?.[messageId] || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveTimer(messageId: string, record: TimerRecord) {
+  try {
+    const raw = localStorage.getItem(TIMER_STORAGE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[messageId] = record;
+    localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function formatRemaining(ms: number): string {
+  if (ms <= 0) return "Check-in due now";
+  const totalMinutes = Math.floor(ms / 60000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${hours}h ${minutes}m remaining`;
+}
+
+const HANDOFF_LABELS = {
+  en: {
+    title: "Doctor Handoff Summary",
+    subtitle: "Show this card at the clinic",
+    complaint: "Chief Complaint",
+    patient: "Patient",
+    duration: "Duration",
+    allergies: "Allergies",
+    chronic: "Chronic Conditions",
+    severity: "Severity / Notes",
+    meds: "OTC / Discussed Meds",
+    none: "None reported",
+  },
+  hi: {
+    title: "डॉक्टर हैंडऑफ सारांश",
+    subtitle: "क्लिनिक में यह कार्ड दिखाएं",
+    complaint: "मुख्य समस्या",
+    patient: "रोगी",
+    duration: "अवधि",
+    allergies: "एलर्जी",
+    chronic: "पुरानी बीमारियां",
+    severity: "गंभीरता / विवरण",
+    meds: "सुझाई गई दवाएं",
+    none: "कोई नहीं",
+  },
+  mr: {
+    title: "डॉक्टर हँडऑफ सारांश",
+    subtitle: "क्लिनिकमध्ये हे कार्ड दाखवा",
+    complaint: "मुख्य तक्रार",
+    patient: "रुग्ण",
+    duration: "कालावधी",
+    allergies: "अ‍ॅलर्जी",
+    chronic: "जुनाट आजार",
+    severity: "तीव्रता / तपशील",
+    meds: "चर्चा केलेली औषधे",
+    none: "काहीही नाही",
+  },
+};
+
+export function RedFlagEscalationCard({
+  messageId,
+  originalSymptom = "",
+  patientDetails,
+  medicines = [],
+}: RedFlagEscalationCardProps) {
+  const [timer, setTimer] = useState<TimerRecord | null>(() =>
+    loadTimer(messageId)
+  );
+  const [now, setNow] = useState(Date.now());
+  const [showHandoff, setShowHandoff] = useState(false);
+  const [handoffLang, setHandoffLang] = useState<"en" | "hi" | "mr">("en");
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!timer || timer.status !== "active") return;
+    const id = setInterval(() => setNow(Date.now()), 30000);
+    return () => clearInterval(id);
+  }, [timer]);
+
+  const startTimer = () => {
+    const startedAt = Date.now();
+    const record: TimerRecord = {
+      startedAt,
+      expiresAt: startedAt + FORTY_EIGHT_HOURS_MS,
+      status: "active",
+    };
+    saveTimer(messageId, record);
+    setTimer(record);
+    setNow(startedAt);
+
+    if ("Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+  };
+
+  const updateStatus = (status: "resolved" | "worsened") => {
+    const base = timer || {
+      startedAt: Date.now(),
+      expiresAt: Date.now() + FORTY_EIGHT_HOURS_MS,
+      status,
+    };
+    const updated = { ...base, status };
+    saveTimer(messageId, updated);
+    setTimer(updated);
+  };
+
+  const labels = HANDOFF_LABELS[handoffLang];
+  const ageGender = [
+    patientDetails?.age ? `${patientDetails.age}y` : "",
+    patientDetails?.gender || "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const buildPlainSummary = () => {
+    return [
+      `${labels.title}`,
+      `${labels.patient}: ${ageGender || labels.none}`,
+      `${labels.complaint}: ${originalSymptom || labels.none}`,
+      `${labels.duration}: ${patientDetails?.symptoms_duration || labels.none}`,
+      `${labels.allergies}: ${patientDetails?.allergies || labels.none}`,
+      `${labels.chronic}: ${patientDetails?.chronic_diseases || labels.none}`,
+      `${labels.severity}: ${patientDetails?.symptom_specifications || labels.none}`,
+      `${labels.meds}: ${medicines.length ? medicines.join(", ") : labels.none}`,
+    ].join("\n");
+  };
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(buildPlainSummary());
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard errors
+    }
+  };
+
+  const remainingMs = timer ? timer.expiresAt - now : 0;
+
+  return (
+    <div className="mt-3 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20 p-3 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-800 dark:text-rose-200">
+          <Clock className="h-4 w-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
+          <span>48h Red-Flag Escalation & Clinic Handoff</span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowHandoff(true)}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-white dark:bg-gray-800 border border-rose-200 dark:border-rose-800 px-2.5 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-200 hover:bg-rose-100/60 dark:hover:bg-rose-900/40"
+        >
+          <FileText className="h-3.5 w-3.5" />
+          <span>Doctor Handoff Card</span>
+        </button>
+      </div>
+
+      {/* Timer Controls */}
+      {!timer && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={startTimer}
+            className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold px-3 py-1.5"
+          >
+            <Clock className="h-3.5 w-3.5" />
+            <span>Start 48h Symptom Check-In</span>
+          </button>
+          <span className="text-[11px] text-gray-600 dark:text-gray-300">
+            Get reminded to re-evaluate if symptoms don&apos;t improve in 48 hours.
+          </span>
+        </div>
+      )}
+
+      {timer && timer.status === "active" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white dark:bg-gray-900/70 border border-rose-200 dark:border-rose-800 px-3 py-2">
+          <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+            ⏱ {formatRemaining(remainingMs)}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => updateStatus("resolved")}
+              className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
+            >
+              I&apos;m Better
+            </button>
+            <button
+              type="button"
+              onClick={() => updateStatus("worsened")}
+              className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-red-600 text-white"
+            >
+              Symptoms Worsened
+            </button>
+          </div>
+        </div>
+      )}
+
+      {timer?.status === "resolved" && (
+        <div className="flex items-center gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
+          <span>Marked as improving. Keep hydrating and resting!</span>
+        </div>
+      )}
+
+      {timer?.status === "worsened" && (
+        <div className="rounded-lg bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-800 p-2.5 space-y-1.5 text-xs text-red-900 dark:text-red-200">
+          <div className="flex items-center gap-1.5 font-bold">
+            <AlertOctagon className="h-4 w-4 flex-shrink-0" />
+            <span>Please Seek Medical Care Promptly</span>
+          </div>
+          <p className="text-[11px]">
+            If experiencing high fever, chest pain, breathing difficulty, or persistent vomiting, visit the nearest clinic or call emergency services immediately.
+          </p>
+          <div className="flex flex-wrap gap-2 pt-0.5">
+            <a
+              href="tel:112"
+              className="inline-flex items-center gap-1 rounded-md bg-red-600 text-white px-2.5 py-1 text-[11px] font-semibold"
+            >
+              <PhoneCall className="h-3 w-3" /> Call 112 (Emergency)
+            </a>
+            <a
+              href="tel:108"
+              className="inline-flex items-center gap-1 rounded-md bg-red-700 text-white px-2.5 py-1 text-[11px] font-semibold"
+            >
+              <PhoneCall className="h-3 w-3" /> Call 108 (Ambulance)
+            </a>
+            <button
+              type="button"
+              onClick={() => setShowHandoff(true)}
+              className="inline-flex items-center gap-1 rounded-md bg-white dark:bg-gray-900 border border-red-300 dark:border-red-700 px-2.5 py-1 text-[11px] font-semibold text-red-800 dark:text-red-200"
+            >
+              Open Doctor Handoff Card
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Doctor Handoff Summary Modal */}
+      {showHandoff && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4">
+          <div className="w-full sm:max-w-md max-h-[90dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-700">
+              <div>
+                <h3 className="text-base font-bold text-gray-900 dark:text-white">
+                  {labels.title}
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  {labels.subtitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHandoff(false)}
+                className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+                aria-label="Close summary"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto">
+              {/* Language Switcher */}
+              <div className="flex gap-2">
+                {(["en", "hi", "mr"] as const).map((lang) => (
+                  <button
+                    key={lang}
+                    type="button"
+                    onClick={() => setHandoffLang(lang)}
+                    className={cn(
+                      "px-3 py-1 rounded-full text-xs font-medium border",
+                      handoffLang === lang
+                        ? "bg-blue-600 text-white border-blue-600"
+                        : "bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600"
+                    )}
+                  >
+                    {lang === "en" ? "English" : lang === "hi" ? "हिंदी" : "मराठी"}
+                  </button>
+                ))}
+              </div>
+
+              <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 p-3.5 space-y-2 text-xs sm:text-sm">
+                <div>
+                  <span className="font-semibold text-gray-500 dark:text-gray-400">
+                    {labels.patient}:{" "}
+                  </span>
+                  <span className="font-medium text-gray-900 dark:text-white">
+                    {ageGender || labels.none}
+                  </span>
+                </div>
+                <div>
+                  <span className="font-semibold text-gray-500 dark:text-gray-400">
+                    {labels.complaint}:{" "}
+                  </span>
+                  <span className="font-medium text-gray-900 dark:text-white">
+                    {originalSymptom || labels.none}
+                  </span>
+                </div>
+                <div>
+                  <span className="font-semibold text-gray-500 dark:text-gray-400">
+                    {labels.duration}:{" "}
+                  </span>
+                  <span className="font-medium text-gray-900 dark:text-white">
+                    {patientDetails?.symptoms_duration || labels.none}
+                  </span>
+                </div>
+                <div>
+                  <span className="font-semibold text-gray-500 dark:text-gray-400">
+                    {labels.allergies}:{" "}
+                  </span>
+                  <span className="font-medium text-gray-900 dark:text-white">
+                    {patientDetails?.allergies || labels.none}
+                  </span>
+                </div>
+                <div>
+                  <span className="font-semibold text-gray-500 dark:text-gray-400">
+                    {labels.chronic}:{" "}
+                  </span>
+                  <span className="font-medium text-gray-900 dark:text-white">
+                    {patientDetails?.chronic_diseases || labels.none}
+                  </span>
+                </div>
+                <div>
+                  <span className="font-semibold text-gray-500 dark:text-gray-400">
+                    {labels.severity}:{" "}
+                  </span>
+                  <span className="font-medium text-gray-900 dark:text-white">
+                    {patientDetails?.symptom_specifications || labels.none}
+                  </span>
+                </div>
+                <div>
+                  <span className="font-semibold text-gray-500 dark:text-gray-400">
+                    {labels.meds}:{" "}
+                  </span>
+                  <span className="font-medium text-gray-900 dark:text-white">
+                    {medicines.length ? medicines.join(", ") : labels.none}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold"
+                >
+                  <Copy className="h-4 w-4" />
+                  <span>{copied ? "Copied!" : "Copy Summary"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 text-xs sm:text-sm font-semibold"
+                >
+                  <Printer className="h-4 w-4" />
+                  <span>Print Card</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

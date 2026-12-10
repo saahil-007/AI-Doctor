@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { cn } from "@/lib/utils";
-import { Check, ChevronDown, ChevronUp, ClipboardList, Send } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, ClipboardList, Send, Users } from "lucide-react";
+import { FamilyProfile } from "@/lib/familyLocker";
 
 export interface PatientDetailsData {
   age: string;
@@ -19,6 +20,9 @@ interface PatientDetailsFormProps {
   isSubmitted?: boolean;
   submittedValues?: PatientDetailsData;
   isLoading?: boolean;
+  familyProfiles?: FamilyProfile[];
+  activeProfileId?: string | null;
+  onSaveFamilyProfile?: (profile: FamilyProfile) => void;
   onSubmit: (data: PatientDetailsData) => void;
 }
 
@@ -71,19 +75,33 @@ export function PatientDetailsForm({
   isSubmitted = false,
   submittedValues,
   isLoading = false,
+  familyProfiles = [],
+  activeProfileId = null,
+  onSaveFamilyProfile,
   onSubmit,
 }: PatientDetailsFormProps) {
-  const [age, setAge] = useState(initialValues?.age ?? "");
-  const [gender, setGender] = useState(initialValues?.gender ?? "");
+  const activeProfile = familyProfiles.find((p) => p.id === activeProfileId);
+
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(
+    activeProfile?.id ?? null
+  );
+  const [age, setAge] = useState(initialValues?.age || activeProfile?.age || "");
+  const [gender, setGender] = useState(
+    initialValues?.gender || activeProfile?.gender || ""
+  );
   const [symptomsDuration, setSymptomsDuration] = useState(
     initialValues?.symptoms_duration ?? ""
   );
-  const [allergies, setAllergies] = useState(initialValues?.allergies ?? "");
+  const [allergies, setAllergies] = useState(
+    initialValues?.allergies || activeProfile?.allergies || ""
+  );
   const [chronicDiseases, setChronicDiseases] = useState(
-    initialValues?.chronic_diseases ?? ""
+    initialValues?.chronic_diseases || activeProfile?.chronic_diseases || ""
   );
   const [recentHistory, setRecentHistory] = useState(
-    initialValues?.recent_medical_history ?? ""
+    initialValues?.recent_medical_history ||
+      activeProfile?.recent_medical_history ||
+      ""
   );
   const [symptomSpecs, setSymptomSpecs] = useState(
     initialValues?.symptom_specifications ?? ""
@@ -91,8 +109,26 @@ export function PatientDetailsForm({
   const [moreDetails, setMoreDetails] = useState(
     initialValues?.more_details ?? ""
   );
+  const [saveToLocker, setSaveToLocker] = useState(false);
+  const [newProfileName, setNewProfileName] = useState("");
   const [showOptional, setShowOptional] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const applyFamilyProfile = (profile: FamilyProfile) => {
+    setSelectedProfileId(profile.id);
+    setAge(profile.age);
+    setGender(profile.gender);
+    setAllergies(profile.allergies === "None" ? "" : profile.allergies);
+    setChronicDiseases(
+      profile.chronic_diseases === "None" ? "" : profile.chronic_diseases
+    );
+    setRecentHistory(
+      profile.recent_medical_history === "None"
+        ? ""
+        : profile.recent_medical_history
+    );
+    setError(null);
+  };
 
   if (isSubmitted && submittedValues) {
     const summaryItems = [
@@ -159,6 +195,19 @@ export function PatientDetailsForm({
     }
     setError(null);
 
+    if (saveToLocker && onSaveFamilyProfile && newProfileName.trim()) {
+      onSaveFamilyProfile({
+        id: `profile-${Date.now()}`,
+        name: newProfileName.trim(),
+        relation: "Other",
+        age: age.trim(),
+        gender: gender.trim(),
+        allergies: allergies.trim() || "None",
+        chronic_diseases: chronicDiseases.trim() || "None",
+        recent_medical_history: recentHistory.trim() || "None",
+      });
+    }
+
     onSubmit({
       age: age.trim(),
       gender: gender.trim(),
@@ -185,6 +234,33 @@ export function PatientDetailsForm({
           * Required
         </span>
       </div>
+
+      {/* One-Tap Family Health Locker Auto-Fill */}
+      {familyProfiles.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-500 dark:text-gray-400">
+            <Users className="h-3.5 w-3.5 text-blue-500" />
+            <span>Quick-fill from Family Health Locker:</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {familyProfiles.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyFamilyProfile(p)}
+                className={cn(
+                  "px-2.5 py-1 rounded-full text-xs font-medium border transition-colors",
+                  selectedProfileId === p.id
+                    ? "bg-blue-600 text-white border-blue-600"
+                    : "bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700"
+                )}
+              >
+                {p.name} ({p.age}y)
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Age */}
       <div className="space-y-2">
@@ -455,6 +531,29 @@ export function PatientDetailsForm({
           </div>
         )}
       </div>
+
+      {onSaveFamilyProfile && (
+        <div className="space-y-2 pt-1">
+          <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={saveToLocker}
+              onChange={(e) => setSaveToLocker(e.target.checked)}
+              className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span>Save details as a new Family Health Locker profile</span>
+          </label>
+          {saveToLocker && (
+            <input
+              type="text"
+              placeholder="Profile name (e.g. Aarav, Mom, Self)"
+              value={newProfileName}
+              onChange={(e) => setNewProfileName(e.target.value)}
+              className="w-full min-h-[38px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 text-xs sm:text-sm text-gray-900 dark:text-white"
+            />
+          )}
+        </div>
+      )}
 
       {error && (
         <p className="text-xs font-medium text-red-600 dark:text-red-400">

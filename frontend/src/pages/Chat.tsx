@@ -1,12 +1,24 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
-import { LayoutDashboard, MessageSquare, Settings, LogOut, Bot, Volume2, VolumeX, ArrowLeftRight, Sparkles } from "lucide-react";
+import { LayoutDashboard, MessageSquare, Settings, LogOut, Bot, Volume2, VolumeX, ArrowLeftRight, Sparkles, Camera, Users, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
 import { AIInput } from "@/components/ui/ai-input";
 import { useToast } from "@/hooks/use-toast";
 import { PatientDetailsForm, PatientDetailsData } from "@/components/PatientDetailsForm";
 import { HighlightedMedicalText } from "@/components/HighlightedMedicalText";
+import { MedicineSafetyCard, MedicineSafetyItem } from "@/components/MedicineSafetyCard";
+import { RedFlagEscalationCard } from "@/components/RedFlagEscalationCard";
+import { FamilyLockerModal } from "@/components/FamilyLockerModal";
+import { MedicineScannerModal } from "@/components/MedicineScannerModal";
+import {
+  FamilyProfile,
+  loadFamilyProfiles,
+  upsertFamilyProfile,
+  deleteFamilyProfile,
+  getActiveProfileId,
+  setActiveProfileId,
+} from "@/lib/familyLocker";
 
 interface FormRequestState {
   originalSymptom: string;
@@ -29,6 +41,56 @@ interface Message {
   isStreaming?: boolean;
   statusLabel?: string;
   medicines?: string[];
+  medicineSafety?: MedicineSafetyItem[];
+  isMedicalConsultation?: boolean;
+  consultationSymptom?: string;
+  consultationDetails?: Partial<PatientDetailsData>;
+}
+
+const SESSION_ID_KEY = "ai_doctor_session_id_v1";
+const CHAT_HISTORY_KEY = "ai_doctor_chat_history_v1";
+const CONSULTATION_CTX_KEY = "ai_doctor_consultation_ctx_v1";
+
+const DEFAULT_WELCOME_MESSAGE: Message = {
+  id: "1",
+  role: "assistant",
+  content: "Hello, I am Dr. Vaani, your Personal AI Doctor. I'm here to provide you with caring medical assistance. How can I help you today?",
+  currentLanguage: 'en',
+};
+
+function getOrCreateSessionId(): string {
+  try {
+    const existing = localStorage.getItem(SESSION_ID_KEY);
+    if (existing) return existing;
+    const created = `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    localStorage.setItem(SESSION_ID_KEY, created);
+    return created;
+  } catch {
+    return "default_user";
+  }
+}
+
+function loadSavedMessages(): Message[] {
+  try {
+    const raw = localStorage.getItem(CHAT_HISTORY_KEY);
+    if (!raw) return [DEFAULT_WELCOME_MESSAGE];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.map((m: Message) => ({ ...m, isStreaming: false, statusLabel: undefined }));
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return [DEFAULT_WELCOME_MESSAGE];
+}
+
+function loadSavedConsultationCtx(): Partial<PatientDetailsData> | null {
+  try {
+    const raw = localStorage.getItem(CONSULTATION_CTX_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
 }
 
 const THINKING_LABELS = [
@@ -40,14 +102,13 @@ const THINKING_LABELS = [
 ];
 
 export default function Chat() {
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      id: "1",
-      role: "assistant",
-      content: "Hello, I am Dr. Vaani, your Personal AI Doctor. I'm here to provide you with caring medical assistance. How can I help you today?",
-      currentLanguage: 'en'
-    }
-]);
+  const [sessionId, setSessionId] = useState<string>(() => getOrCreateSessionId());
+  const [messages, setMessages] = useState<Message[]>(() => loadSavedMessages());
+  const [consultationProfile, setConsultationProfile] = useState<Partial<PatientDetailsData> | null>(() => loadSavedConsultationCtx());
+  const [familyProfiles, setFamilyProfiles] = useState<FamilyProfile[]>(() => loadFamilyProfiles());
+  const [activeProfileId, setActiveProfileIdState] = useState<string | null>(() => getActiveProfileId());
+  const [showLockerModal, setShowLockerModal] = useState(false);
+  const [showScannerModal, setShowScannerModal] = useState(false);
   const [open, setOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isMedicalConsultationLoading, setIsMedicalConsultationLoading] = useState(false);
@@ -80,6 +141,77 @@ export default function Chat() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
+
+  // Persist current chat messages & consultation profile in localStorage
+  useEffect(() => {
+    try {
+      const toPersist = messages.filter((m) => !m.isStreaming);
+      localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(toPersist));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [messages]);
+
+  useEffect(() => {
+    try {
+      if (consultationProfile) {
+        localStorage.setItem(CONSULTATION_CTX_KEY, JSON.stringify(consultationProfile));
+      } else {
+        localStorage.removeItem(CONSULTATION_CTX_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+  }, [consultationProfile]);
+
+  const activeFamilyProfile = familyProfiles.find((p) => p.id === activeProfileId) || null;
+
+  const handleSelectFamilyProfile = (profile: FamilyProfile | null) => {
+    const nextId = profile?.id ?? null;
+    setActiveProfileId(nextId);
+    setActiveProfileIdState(nextId);
+  };
+
+  const handleSaveFamilyProfile = (profile: FamilyProfile) => {
+    const updated = upsertFamilyProfile(profile);
+    setFamilyProfiles(updated);
+  };
+
+  const handleDeleteFamilyProfile = (id: string) => {
+    const updated = deleteFamilyProfile(id);
+    setFamilyProfiles(updated);
+    if (activeProfileId === id) {
+      setActiveProfileIdState(null);
+    }
+  };
+
+  const handleNewChat = () => {
+    const newId = `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      localStorage.setItem(SESSION_ID_KEY, newId);
+      localStorage.removeItem(CHAT_HISTORY_KEY);
+      localStorage.removeItem(CONSULTATION_CTX_KEY);
+    } catch {
+      // Ignore
+    }
+    setSessionId(newId);
+    setMessages([DEFAULT_WELCOME_MESSAGE]);
+    setConsultationProfile(null);
+  };
+
+  const getEffectivePatientProfile = (): Partial<PatientDetailsData> | undefined => {
+    if (consultationProfile) return consultationProfile;
+    if (activeFamilyProfile) {
+      return {
+        age: activeFamilyProfile.age,
+        gender: activeFamilyProfile.gender,
+        allergies: activeFamilyProfile.allergies,
+        chronic_diseases: activeFamilyProfile.chronic_diseases,
+        recent_medical_history: activeFamilyProfile.recent_medical_history,
+      };
+    }
+    return undefined;
+  };
 
   // Function to detect language based on text content
   const detectLanguage = (text: string): 'en' | 'hi' | 'mr' => {
@@ -211,7 +343,11 @@ export default function Chat() {
     return window.location.hostname === 'localhost' ? `${baseUrl}/chat` : '/api/chat';
   };
 
-  const consumeNdjsonStream = async (response: Response, streamingMsgId: string) => {
+  const consumeNdjsonStream = async (
+    response: Response,
+    streamingMsgId: string,
+    consultationMeta?: { symptom?: string; details?: Partial<PatientDetailsData> }
+  ) => {
     const reader = response.body?.getReader();
     if (!reader) {
       throw new Error("Streaming response body is not readable");
@@ -230,6 +366,9 @@ export default function Chat() {
         currentLanguage: 'en',
         isStreaming: true,
         statusLabel: "Thinking...",
+        isMedicalConsultation: Boolean(consultationMeta),
+        consultationSymptom: consultationMeta?.symptom,
+        consultationDetails: consultationMeta?.details,
       },
     ]);
 
@@ -249,7 +388,11 @@ export default function Chat() {
             setMessages(prev =>
               prev.map(msg =>
                 msg.id === streamingMsgId
-                  ? { ...msg, medicines: evt.medicines }
+                  ? {
+                      ...msg,
+                      medicines: evt.medicines,
+                      ...(Array.isArray(evt.medicine_safety) ? { medicineSafety: evt.medicine_safety } : {}),
+                    }
                   : msg
               )
             );
@@ -287,6 +430,7 @@ export default function Chat() {
                       isStreaming: false,
                       statusLabel: undefined,
                       ...(Array.isArray(evt.medicines) ? { medicines: evt.medicines } : {}),
+                      ...(Array.isArray(evt.medicine_safety) ? { medicineSafety: evt.medicine_safety } : {}),
                     }
                   : msg
               )
@@ -312,7 +456,7 @@ export default function Chat() {
     }
   };
 
-  const handleSubmit = async (value: string) => {
+  const handleSubmit = async (value: string, extraMedicines?: string[]) => {
     if (!value.trim() || isLoading) return;
 
     const newMessage: Message = {
@@ -320,11 +464,15 @@ export default function Chat() {
       role: "user",
       content: value,
     };
+
+    const historyPayload = messages.slice(-20).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
     
     // Add user message to chat
     setMessages(prev => [...prev, newMessage]);
     setIsLoading(true);
-    setIsMedicalConsultationLoading(true);
 
     try {
       const endpoint = getChatEndpoint();
@@ -337,6 +485,9 @@ export default function Chat() {
         },
         body: JSON.stringify({
           message: value,
+          user_id: sessionId,
+          chat_history: historyPayload,
+          patient_profile: getEffectivePatientProfile(),
           language: 'en',
           translate_to: 'en',
           source_language: 'en',
@@ -351,7 +502,10 @@ export default function Chat() {
 
       const contentType = response.headers.get('content-type') || '';
       if (contentType.includes('application/x-ndjson')) {
-        await consumeNdjsonStream(response, (Date.now() + 1).toString());
+        await consumeNdjsonStream(response, (Date.now() + 1).toString(), {
+          symptom: value,
+          details: getEffectivePatientProfile(),
+        });
       } else if (contentType.includes('application/json')) {
         const data = await response.json();
         const responseText = data.content || '';
@@ -362,7 +516,19 @@ export default function Chat() {
           role: "assistant",
           content: responseText,
           currentLanguage: detectedLanguage,
-          ...(Array.isArray(data.medicines) ? { medicines: data.medicines } : {}),
+          ...(Array.isArray(data.medicines)
+            ? { medicines: data.medicines }
+            : extraMedicines?.length
+            ? { medicines: extraMedicines }
+            : {}),
+          ...(Array.isArray(data.medicine_safety) ? { medicineSafety: data.medicine_safety } : {}),
+          ...(data.type === 'medical_response'
+            ? {
+                isMedicalConsultation: true,
+                consultationSymptom: value,
+                consultationDetails: getEffectivePatientProfile(),
+              }
+            : {}),
           ...(data.type === 'form_request'
             ? {
                 formRequest: {
@@ -418,8 +584,14 @@ export default function Chat() {
       )
     );
 
+    setConsultationProfile(formData);
     setIsLoading(true);
     setIsMedicalConsultationLoading(true);
+
+    const historyPayload = messages.slice(-20).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
 
     try {
       const endpoint = getChatEndpoint();
@@ -432,6 +604,9 @@ export default function Chat() {
         body: JSON.stringify({
           message: originalSymptom,
           original_symptom: originalSymptom,
+          user_id: sessionId,
+          chat_history: historyPayload,
+          patient_profile: formData,
           structured: true,
           stream: true,
           form_data: formData,
@@ -447,7 +622,10 @@ export default function Chat() {
 
       const contentType = response.headers.get('content-type') || '';
       if (contentType.includes('application/x-ndjson')) {
-        await consumeNdjsonStream(response, (Date.now() + 1).toString());
+        await consumeNdjsonStream(response, (Date.now() + 1).toString(), {
+          symptom: originalSymptom,
+          details: formData,
+        });
       } else {
         const data = await response.json();
         const responseText = data.content || '';
@@ -458,7 +636,11 @@ export default function Chat() {
           role: "assistant",
           content: responseText,
           currentLanguage: detectedLanguage,
+          isMedicalConsultation: true,
+          consultationSymptom: originalSymptom,
+          consultationDetails: formData,
           ...(Array.isArray(data.medicines) ? { medicines: data.medicines } : {}),
+          ...(Array.isArray(data.medicine_safety) ? { medicineSafety: data.medicine_safety } : {}),
         };
         setMessages(prev => [...prev, aiResponse]);
       }
@@ -718,6 +900,47 @@ export default function Chat() {
       </Sidebar>
       
       <div className="flex flex-1 flex-col min-h-0 min-w-0 h-full bg-gray-50 dark:bg-gray-800">
+        {/* Mobile-first utility action bar */}
+        <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-6 border-b border-gray-200 dark:border-gray-700 bg-white/90 dark:bg-gray-900/90 backdrop-blur-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowLockerModal(true)}
+              className={cn(
+                "min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border transition-colors",
+                activeFamilyProfile
+                  ? "bg-blue-50 border-blue-300 text-blue-700 dark:bg-blue-950/50 dark:border-blue-700 dark:text-blue-200"
+                  : "bg-gray-100 border-gray-200 text-gray-700 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700"
+              )}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>
+                {activeFamilyProfile
+                  ? `${activeFamilyProfile.name} (${activeFamilyProfile.age}y)`
+                  : "Family Locker"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowScannerModal(true)}
+              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              <span>Scan Strip</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleNewChat}
+            className="min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>New Chat</span>
+          </button>
+        </div>
+
         <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 sm:p-6 md:p-8">
           <div className="max-w-4xl mx-auto space-y-4 sm:space-y-6">
             {messages.map((message) => (
@@ -768,6 +991,9 @@ export default function Chat() {
                           isSubmitted={message.formRequest.isSubmitted}
                           submittedValues={message.formRequest.submittedValues}
                           isLoading={isLoading}
+                          familyProfiles={familyProfiles}
+                          activeProfileId={activeProfileId}
+                          onSaveFamilyProfile={handleSaveFamilyProfile}
                           onSubmit={(formData) =>
                             handleFormSubmit(
                               message.id,
@@ -775,6 +1001,17 @@ export default function Chat() {
                               formData
                             )
                           }
+                        />
+                      )}
+                      {!message.isStreaming && message.medicineSafety && message.medicineSafety.length > 0 && (
+                        <MedicineSafetyCard items={message.medicineSafety} />
+                      )}
+                      {!message.isStreaming && message.isMedicalConsultation && (
+                        <RedFlagEscalationCard
+                          messageId={message.id}
+                          originalSymptom={message.consultationSymptom}
+                          patientDetails={message.consultationDetails}
+                          medicines={message.medicines}
                         />
                       )}
                       {/* Speaker and translation buttons for AI responses */}
@@ -886,9 +1123,29 @@ export default function Chat() {
         </div>
         
         <div className="flex-shrink-0 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
-          <AIInput onSubmit={handleSubmit} placeholder="Describe your symptoms..." />
+          <AIInput onSubmit={(val) => handleSubmit(val)} placeholder="Describe your symptoms..." />
         </div>
       </div>
+
+      <FamilyLockerModal
+        open={showLockerModal}
+        profiles={familyProfiles}
+        activeProfileId={activeProfileId}
+        onClose={() => setShowLockerModal(false)}
+        onSelectProfile={handleSelectFamilyProfile}
+        onSaveProfile={handleSaveFamilyProfile}
+        onDeleteProfile={handleDeleteFamilyProfile}
+      />
+
+      <MedicineScannerModal
+        open={showScannerModal}
+        allergies={getEffectivePatientProfile()?.allergies || ""}
+        chronicDiseases={getEffectivePatientProfile()?.chronic_diseases || ""}
+        onClose={() => setShowScannerModal(false)}
+        onInsertIntoChat={(summaryText, medNames) => {
+          handleSubmit(summaryText, medNames);
+        }}
+      />
     </div>
   );
 }

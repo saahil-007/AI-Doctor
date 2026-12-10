@@ -892,11 +892,52 @@ Question:"""
 def initialize_user_context(user_id):
     """Initialize context for a new user"""
     chat_context[user_id] = {
-        "chat_history": deque(maxlen=25),  # Keep last 25 messages for better context
+        "chat_history": deque(maxlen=40),  # Keep last 40 messages for persistent current-chat memory
         "collected_variables": {},
+        "last_consultation_profile": {},
+        "last_medicines": [],
         "current_variable": None,
         "variables_collected": False
     }
+
+
+def sync_client_memory(user_id, client_history=None, client_profile=None):
+    """Hydrate backend chat_context from client-persisted memory if backend restarted or is behind."""
+    if user_id not in chat_context:
+        initialize_user_context(user_id)
+
+    if isinstance(client_history, list) and len(chat_context[user_id]["chat_history"]) == 0:
+        for item in client_history[-30:]:
+            if isinstance(item, dict) and item.get("role") and item.get("content"):
+                chat_context[user_id]["chat_history"].append({
+                    "role": item["role"],
+                    "message": str(item["content"])[:2000]
+                })
+
+    if isinstance(client_profile, dict) and client_profile:
+        existing = chat_context[user_id].get("last_consultation_profile", {})
+        merged = {**existing, **{k: v for k, v in client_profile.items() if v}}
+        chat_context[user_id]["last_consultation_profile"] = merged
+
+
+def get_conversation_memory_prompt(user_id):
+    """Format recent conversation history and persistent patient profile for Gemini."""
+    if user_id not in chat_context:
+        return ""
+    parts = []
+    profile = chat_context[user_id].get("last_consultation_profile") or {}
+    if profile:
+        prof_lines = [f"- {k.replace('_', ' ').title()}: {v}" for k, v in profile.items() if v]
+        if prof_lines:
+            parts.append("Persistent Patient Profile in Current Chat:\n" + "\n".join(prof_lines))
+
+    history = list(chat_context[user_id].get("chat_history", []))
+    if history:
+        recent = history[-12:]
+        hist_lines = [f"{h['role'].upper()}: {h['message']}" for h in recent]
+        parts.append("Recent Conversation Memory:\n" + "\n".join(hist_lines))
+
+    return ("\n\n" + "\n\n".join(parts)) if parts else ""
 
 def add_to_chat_history(user_id, role, message):
     """Add a message to the user's chat history"""
@@ -966,8 +1007,12 @@ def get_user_context_prompt(user_id):
     return ""
 
 def reset_user_context(user_id):
-    """Reset the user context after providing a medical response"""
+    """Preserve persistent profile for current chat while resetting per-form collection flags."""
     if user_id in chat_context:
+        collected = chat_context[user_id].get("collected_variables", {})
+        if collected:
+            prev_profile = chat_context[user_id].get("last_consultation_profile", {})
+            chat_context[user_id]["last_consultation_profile"] = {**prev_profile, **collected}
         chat_context[user_id]["collected_variables"] = {}
         chat_context[user_id]["current_variable"] = None
         chat_context[user_id]["variables_collected"] = False
@@ -1064,8 +1109,123 @@ def provide_medical_response(user_id, original_message, response_language, sourc
     return Response(cleaned_response, mimetype='text/plain')
 
 
+def _get_patient_allergies_and_chronic(user_id):
+    """Extract allergies and chronic diseases from current or persistent profile."""
+    if user_id not in chat_context:
+        return "", ""
+    collected = chat_context[user_id].get("collected_variables", {})
+    persistent = chat_context[user_id].get("last_consultation_profile", {})
+    allergies = collected.get("allergies") or persistent.get("allergies") or ""
+    chronic = collected.get("chronic_diseases") or persistent.get("chronic_diseases") or ""
+    return str(allergies), str(chronic)
+
+
+CONFLICT_RULES = [
+    {
+        "salts": ["ibuprofen", "diclofenac", "aceclofenac", "aspirin", "naproxen", "nimesulide", "ketorolac", "piroxicam", "mefenamic"],
+        "conditions": ["asthma", "gastritis", "ulcer", "acidity", "gerd", "kidney", "renal", "hypertension", "blood pressure"],
+        "allergy_terms": ["nsaid", "aspirin", "ibuprofen", "diclofenac", "painkiller"],
+        "reason_condition": "NSAIDs can trigger bronchospasm in asthma, irritate stomach lining/ulcers, or raise blood pressure.",
+        "reason_allergy": "Matches reported NSAID/painkiller allergy.",
+    },
+    {
+        "salts": ["amoxycillin", "amoxicillin", "ampicillin", "clavulanic", "cefixime", "cefuroxime", "cephalexin", "cefpodoxime", "penicillin"],
+        "conditions": [],
+        "allergy_terms": ["penicillin", "amoxicillin", "amoxycillin", "beta-lactam", "antibiotic", "drug"],
+        "reason_condition": "",
+        "reason_allergy": "Beta-lactam / Penicillin-class antibiotic — potential allergy conflict.",
+    },
+    {
+        "salts": ["paracetamol", "acetaminophen"],
+        "conditions": ["liver", "hepatic", "cirrhosis", "hepatitis"],
+        "allergy_terms": ["paracetamol", "acetaminophen"],
+        "reason_condition": "Use cautiously in liver conditions; avoid exceeding safe daily dose.",
+        "reason_allergy": "Matches reported Paracetamol allergy.",
+    },
+    {
+        "salts": ["phenylephrine", "pseudoephedrine", "oxymetazoline", "xylometazoline"],
+        "conditions": ["hypertension", "blood pressure", "heart", "cardiac", "thyroid"],
+        "allergy_terms": ["decongestant", "phenylephrine"],
+        "reason_condition": "Decongestants can elevate blood pressure and heart rate.",
+        "reason_allergy": "Matches reported decongestant sensitivity.",
+    },
+    {
+        "salts": ["dexamethasone", "prednisolone", "betamethasone", "methylprednisolone", "hydrocortisone"],
+        "conditions": ["diabetes", "blood sugar", "hypertension", "ulcer", "gastritis"],
+        "allergy_terms": ["steroid", "corticosteroid"],
+        "reason_condition": "Steroids can spike blood glucose in diabetes and raise blood pressure.",
+        "reason_allergy": "Matches reported steroid allergy.",
+    },
+    {
+        "salts": ["azithromycin", "erythromycin", "clarithromycin"],
+        "conditions": ["heart", "arrhythmia", "liver"],
+        "allergy_terms": ["azithromycin", "macrolide", "antibiotic"],
+        "reason_condition": "Macrolides require caution with cardiac rhythm or liver conditions.",
+        "reason_allergy": "Matches reported macrolide/antibiotic allergy.",
+    },
+    {
+        "salts": ["cetirizine", "levocetirizine", "chlorpheniramine", "diphenhydramine", "loratadine"],
+        "conditions": ["glaucoma", "prostate"],
+        "allergy_terms": ["antihistamine", "cetirizine"],
+        "reason_condition": "Antihistamines may cause drowsiness or urinary retention in prostate/glaucoma.",
+        "reason_allergy": "Matches reported antihistamine allergy.",
+    },
+]
+
+
+def check_medicine_conflicts(medicines, allergies_str="", chronic_str=""):
+    """Cross-check each medicine's composition against user allergies and chronic diseases."""
+    allergies_lower = (allergies_str or "").lower()
+    chronic_lower = (chronic_str or "").lower()
+    ignore_vals = {"", "none", "none reported", "no", "na", "n/a"}
+    has_allergy_info = allergies_lower.strip() not in ignore_vals
+    has_chronic_info = chronic_lower.strip() not in ignore_vals
+
+    results = []
+    for med in medicines:
+        if not isinstance(med, dict):
+            continue
+        name = med.get("name", "")
+        comp1 = (med.get("short_composition1") or "").strip()
+        comp2 = (med.get("short_composition2") or "").strip()
+        composition = " + ".join([c for c in (comp1, comp2) if c])
+        comp_lower = f"{name} {composition}".lower()
+
+        warnings = []
+        for rule in CONFLICT_RULES:
+            if any(salt in comp_lower for salt in rule["salts"]):
+                if has_allergy_info and any(term in allergies_lower for term in rule["allergy_terms"]):
+                    warnings.append(rule["reason_allergy"])
+                if has_chronic_info:
+                    matched_conds = [cond for cond in rule["conditions"] if cond in chronic_lower]
+                    if matched_conds:
+                        warnings.append(f"{rule['reason_condition']} (Profile: {', '.join(matched_conds)})")
+
+        # Direct salt name in allergy string
+        if has_allergy_info:
+            for comp in (comp1, comp2):
+                base_salt = re.sub(r'\(.*?\)', '', comp).strip().lower()
+                if len(base_salt) > 3 and base_salt in allergies_lower:
+                    msg = f"Contains {base_salt.title()}, which matches your listed allergy."
+                    if msg not in warnings:
+                        warnings.append(msg)
+
+        is_safe = len(warnings) == 0
+        results.append({
+            "name": name,
+            "composition": composition or "Standard formulation",
+            "manufacturer": med.get("manufacturer_name", ""),
+            "price": med.get("price(₹)"),
+            "status": "safe" if is_safe else "caution",
+            "badge": "Verified Safe for Your Profile" if is_safe else "Conflict Warning",
+            "reason": "" if is_safe else " ".join(warnings),
+        })
+
+    return results
+
+
 def _get_symptoms_and_medicines(user_id, original_message=""):
-    """Get symptoms string and fetched medicine list from indian_medicines.json."""
+    """Get symptoms string, fetched medicine list, medicine names, and conflict safety results."""
     symptoms_info = ""
     if user_id in chat_context and "collected_variables" in chat_context[user_id]:
         variables = chat_context[user_id]["collected_variables"]
@@ -1078,17 +1238,23 @@ def _get_symptoms_and_medicines(user_id, original_message=""):
 
     relevant_medicines = search_indian_medicines_for_symptoms(symptoms_info, max_results=5) if symptoms_info else []
     medicine_names = [m["name"] for m in relevant_medicines if isinstance(m, dict) and m.get("name")]
-    return symptoms_info, relevant_medicines, medicine_names
+    allergies_str, chronic_str = _get_patient_allergies_and_chronic(user_id)
+    medicine_safety = check_medicine_conflicts(relevant_medicines, allergies_str, chronic_str)
+    return symptoms_info, relevant_medicines, medicine_names, medicine_safety
 
 
 def _build_medical_prompt(user_id, original_message):
-    """Build the full medical consultation prompt from user context and dataset suggestions."""
+    """Build the full medical consultation prompt from user context, chat memory, and dataset suggestions."""
     prompt = SYSTEM_PROMPT.format(user_message=original_message)
     patient_context = get_user_context_prompt(user_id)
     if patient_context:
         prompt += patient_context
 
-    symptoms_info, relevant_medicines, medicine_names = _get_symptoms_and_medicines(user_id, original_message)
+    memory_context = get_conversation_memory_prompt(user_id)
+    if memory_context:
+        prompt += memory_context
+
+    symptoms_info, relevant_medicines, medicine_names, medicine_safety = _get_symptoms_and_medicines(user_id, original_message)
 
     if symptoms_info:
         medicine_suggestions = get_contextual_medicine_suggestions(symptoms_info, relevant_medicines=relevant_medicines)
@@ -1109,16 +1275,16 @@ def _build_medical_prompt(user_id, original_message):
     if symptoms_info:
         prompt += f"\n\nADDITIONAL INSTRUCTIONS: Based on the symptoms described ('{symptoms_info}'), when providing medical treatment recommendations in the 'Medical Treatment' section, provide 5 treatment points including relevant Indian medicines with specific dosage instructions (e.g., 'take three times a day', 'take twice daily'). Include the medicine name, manufacturer, key composition, dosage frequency, and duration when suggesting medicines. ALWAYS explain WHY each medicine is being suggested for specific symptoms. Always emphasize that these are suggestions and a doctor's consultation is necessary for proper diagnosis and prescription.\n\nEXAMPLE FORMAT:\nMedical Treatment:\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n(Repeat for 5 points)"
 
-    return prompt, medicine_names
+    return prompt, medicine_names, medicine_safety
 
 
 def stream_medical_response(user_id, original_message, response_language, source_language):
     """Stream the medical response as NDJSON chunks with status updates."""
-    prompt, medicine_names = _build_medical_prompt(user_id, original_message)
+    prompt, medicine_names, medicine_safety = _build_medical_prompt(user_id, original_message)
 
     def generate():
-        if medicine_names:
-            yield json.dumps({"event": "medicines", "medicines": medicine_names}) + "\n"
+        if medicine_names or medicine_safety:
+            yield json.dumps({"event": "medicines", "medicines": medicine_names, "medicine_safety": medicine_safety}) + "\n"
         yield json.dumps({"event": "status", "label": "Thinking through your symptoms..."}) + "\n"
         yield json.dumps({"event": "status", "label": "Cross-checking allergies & medical history..."}) + "\n"
         yield json.dumps({"event": "status", "label": "Brainstorming safe Indian medicines & care plan..."}) + "\n"
@@ -1154,7 +1320,7 @@ def stream_medical_response(user_id, original_message, response_language, source
             yield json.dumps({"event": "status", "label": "Translating full response..."}) + "\n"
             final_text = translate_full_text(cleaned_response, response_language)
 
-        yield json.dumps({"event": "done", "content": final_text, "medicines": medicine_names}) + "\n"
+        yield json.dumps({"event": "done", "content": final_text, "medicines": medicine_names, "medicine_safety": medicine_safety}) + "\n"
 
     return Response(stream_with_context(generate()), mimetype='application/x-ndjson')
 
@@ -1314,6 +1480,9 @@ def chat():
         structured = bool(data.get('structured', False)) if data else False
         stream = bool(data.get('stream', False)) if data else False
         form_data = data.get('form_data', None) if data else None
+        client_history = data.get('chat_history', None) if data else None
+        client_profile = data.get('patient_profile', None) if data else None
+        sync_client_memory(user_id, client_history, client_profile)
         
         # Log the translation parameters for debugging
         logger.info(f"Received translation parameters - target_language: {target_language}, translate_to: {translate_to}, source_language: {source_language}, structured: {structured}")
@@ -1350,13 +1519,14 @@ def chat():
             if stream:
                 return stream_medical_response(user_id, original_symptom, response_language, source_language)
 
-            _, _, medicine_names = _get_symptoms_and_medicines(user_id, original_symptom)
+            _, _, medicine_names, medicine_safety = _get_symptoms_and_medicines(user_id, original_symptom)
             medical_resp = provide_medical_response(user_id, original_symptom, response_language, source_language)
             response_text = medical_resp.get_data(as_text=True)
             return jsonify({
                 "type": "medical_response",
                 "content": response_text,
-                "medicines": medicine_names
+                "medicines": medicine_names,
+                "medicine_safety": medicine_safety
             })
         
         # Store the original message for AI processing
@@ -1461,21 +1631,223 @@ def chat():
                     return jsonify({"type": "medical_response", "content": medical_resp.get_data(as_text=True)})
                 return medical_resp
         else:
-            # Non-medical query - respond with a generic message
-            non_medical_response = "I'm here to help with medical concerns. If you have any health-related questions, feel free to ask!"
-            # Add AI response to chat history
-            add_to_chat_history(user_id, "assistant", non_medical_response)
-            # Translate to target language if needed
+            # Follow-up or general query: if we have persistent consultation memory in this chat, answer contextually with Gemini!
+            has_memory = (
+                user_id in chat_context
+                and (
+                    bool(chat_context[user_id].get("last_consultation_profile"))
+                    or len(chat_context[user_id].get("chat_history", [])) > 1
+                )
+            )
+            if has_memory and gemini_model is not None:
+                try:
+                    memory_ctx = get_conversation_memory_prompt(user_id)
+                    followup_prompt = (
+                        "You are Dr. Vaani, a helpful and precise AI medical assistant. "
+                        "Answer the user's follow-up question using the persistent patient profile and conversation memory below. "
+                        "Keep your response clear, concise, and medically safe.\n"
+                        f"{memory_ctx}\n\n"
+                        f"User follow-up: {original_message}"
+                    )
+                    generate_content = getattr(gemini_model, 'generate_content')
+                    resp = generate_content(followup_prompt)
+                    followup_reply = clean_response(resp.text if hasattr(resp, 'text') else str(resp))
+                except Exception as followup_err:
+                    logger.warning(f"Follow-up Gemini error: {followup_err}")
+                    followup_reply = "I'm here to help with medical concerns. If you have any health-related questions, feel free to ask!"
+            else:
+                followup_reply = "I'm here to help with medical concerns. If you have any health-related questions, feel free to ask!"
+
+            add_to_chat_history(user_id, "assistant", followup_reply)
             if response_language != 'en':
-                non_medical_response = translate_text(non_medical_response, response_language)
-                logger.info(f"Translated non-medical response to {response_language}: {non_medical_response}")
+                followup_reply = translate_full_text(followup_reply, response_language)
             if structured:
-                return jsonify({"type": "text", "content": non_medical_response})
-            return Response(non_medical_response, mimetype='text/plain')
+                return jsonify({"type": "text", "content": followup_reply})
+            return Response(followup_reply, mimetype='text/plain')
     
     except Exception as e:
         logger.error(f"Error in chat endpoint: {str(e)}")
         return jsonify({"error": f"Chat service error: {str(e)}"}), 500
+
+def _find_generic_equivalents(compositions, brand_name="", printed_price=None, allergies="", chronic_diseases="", max_results=6):
+    """Find cheaper generic/Jan Aushadhi equivalents from INDIAN_MEDICINES matching active salts."""
+    salt_tokens = []
+    for comp in (compositions or []):
+        base = re.sub(r'\(.*?\)', '', str(comp)).strip().lower()
+        # Split multi-salt strings on + or /
+        for part in re.split(r'[+/&,]', base):
+            token = part.strip()
+            if len(token) >= 3:
+                salt_tokens.append(token)
+
+    if not salt_tokens and brand_name:
+        # Try finding the brand in INDIAN_MEDICINES to get its composition
+        brand_lower = brand_name.strip().lower()
+        for med in INDIAN_MEDICINES:
+            if brand_lower in (med.get("name") or "").lower():
+                for c_key in ("short_composition1", "short_composition2"):
+                    c_val = re.sub(r'\(.*?\)', '', str(med.get(c_key) or "")).strip().lower()
+                    if len(c_val) >= 3:
+                        salt_tokens.append(c_val)
+                if printed_price is None and med.get("price(₹)"):
+                    try:
+                        printed_price = float(med["price(₹)"])
+                    except (TypeError, ValueError):
+                        pass
+                break
+
+    matches = []
+    if salt_tokens and INDIAN_MEDICINES:
+        for med in INDIAN_MEDICINES:
+            if str(med.get("Is_discontinued", "FALSE")).upper() == "TRUE":
+                continue
+            comp_str = f"{med.get('short_composition1', '')} {med.get('short_composition2', '')}".lower()
+            matched_count = sum(1 for tok in salt_tokens if tok in comp_str)
+            if matched_count == len(salt_tokens) or (len(salt_tokens) > 1 and matched_count >= 1):
+                try:
+                    price = float(med.get("price(₹)") or 0)
+                except (TypeError, ValueError):
+                    price = 0
+                if price > 0:
+                    matches.append((med, matched_count, price))
+
+    # Prioritize exact multi-salt matches, then lowest price
+    matches.sort(key=lambda x: (-x[1], x[2]))
+    top_meds = [m[0] for m in matches[:max_results]]
+
+    # Determine reference price for ₹ savings calculation
+    ref_price = printed_price
+    if ref_price is None and matches:
+        # Use highest priced matching brand as reference if strip didn't print MRP
+        ref_price = max(m[2] for m in matches[:25])
+
+    safety_list = check_medicine_conflicts(top_meds, allergies, chronic_diseases)
+    equivalents = []
+    for med, safety in zip(top_meds, safety_list):
+        try:
+            price = float(med.get("price(₹)") or 0)
+        except (TypeError, ValueError):
+            price = 0
+        savings_rs = round(max(0.0, (ref_price or 0) - price), 2) if ref_price else 0.0
+        savings_pct = round((savings_rs / ref_price) * 100) if ref_price and ref_price > 0 and savings_rs > 0 else 0
+        equivalents.append({
+            "name": med.get("name", ""),
+            "manufacturer": med.get("manufacturer_name", ""),
+            "pack_size": med.get("pack_size_label", ""),
+            "composition": safety["composition"],
+            "price": price,
+            "savings_rs": savings_rs,
+            "savings_pct": savings_pct,
+            "safety": safety,
+        })
+
+    return equivalents, ref_price
+
+
+@app.route('/scan-medicine', methods=['POST'])
+def scan_medicine():
+    """Scan a medicine strip/prescription image (or text query) and return composition, cheaper generics, and conflict warnings."""
+    try:
+        import base64
+
+        image_bytes = None
+        mime_type = "image/jpeg"
+        allergies = ""
+        chronic_diseases = ""
+        text_query = ""
+
+        if request.content_type and "multipart/form-data" in request.content_type:
+            file = request.files.get("image")
+            if file:
+                image_bytes = file.read()
+                mime_type = file.mimetype or "image/jpeg"
+            allergies = request.form.get("allergies", "")
+            chronic_diseases = request.form.get("chronic_diseases", "")
+            text_query = request.form.get("query", "")
+        else:
+            data = request.get_json() or {}
+            b64_data = data.get("image_base64", "")
+            if b64_data:
+                if "," in b64_data:
+                    header, b64_data = b64_data.split(",", 1)
+                    if "image/" in header:
+                        mime_type = header.split(";")[0].split(":")[1]
+                image_bytes = base64.b64decode(b64_data)
+            mime_type = data.get("mime_type", mime_type)
+            allergies = data.get("allergies", "")
+            chronic_diseases = data.get("chronic_diseases", "")
+            text_query = data.get("query", "")
+
+        if not image_bytes and not text_query:
+            return jsonify({"error": "Please upload a medicine strip image or enter a medicine name."}), 400
+
+        extracted = {
+            "brand_name": text_query.strip(),
+            "compositions": [text_query.strip()] if text_query.strip() else [],
+            "dosage_form": "",
+            "manufacturer": "",
+            "printed_price": None,
+        }
+
+        if image_bytes:
+            if gemini_model is None:
+                return jsonify({"error": "Vision model is currently unavailable. Please enter the medicine name as text instead."}), 503
+
+            vision_prompt = (
+                "You are a clinical pharmacist OCR assistant. Inspect this medicine strip, box, or prescription image and extract:\n"
+                "1. brand_name (string)\n"
+                "2. compositions (array of active salt strings with strengths, e.g. [\"Paracetamol (650mg)\"])\n"
+                "3. dosage_form (e.g. Tablet, Syrup, Capsule)\n"
+                "4. manufacturer (string or empty)\n"
+                "5. printed_price (number in INR if MRP is visible, otherwise null)\n\n"
+                "Return ONLY valid JSON with these exact keys and no markdown fences."
+            )
+            generate_content = getattr(gemini_model, 'generate_content')
+            vision_resp = generate_content([
+                vision_prompt,
+                {"mime_type": mime_type, "data": image_bytes},
+            ])
+            raw_text = (vision_resp.text if hasattr(vision_resp, "text") else str(vision_resp)).strip()
+            json_match = re.search(r'\{.*\}', raw_text, re.DOTALL)
+            if json_match:
+                parsed = json.loads(json_match.group())
+                extracted["brand_name"] = parsed.get("brand_name") or ""
+                extracted["compositions"] = parsed.get("compositions") or []
+                extracted["dosage_form"] = parsed.get("dosage_form") or ""
+                extracted["manufacturer"] = parsed.get("manufacturer") or ""
+                try:
+                    extracted["printed_price"] = float(parsed["printed_price"]) if parsed.get("printed_price") is not None else None
+                except (TypeError, ValueError):
+                    extracted["printed_price"] = None
+
+        equivalents, ref_price = _find_generic_equivalents(
+            extracted["compositions"],
+            brand_name=extracted["brand_name"],
+            printed_price=extracted["printed_price"],
+            allergies=allergies,
+            chronic_diseases=chronic_diseases,
+        )
+
+        # Conflict check for the scanned medicine itself
+        scanned_med_dict = [{
+            "name": extracted["brand_name"] or "Scanned Medicine",
+            "short_composition1": extracted["compositions"][0] if len(extracted["compositions"]) > 0 else "",
+            "short_composition2": extracted["compositions"][1] if len(extracted["compositions"]) > 1 else "",
+            "manufacturer_name": extracted["manufacturer"],
+            "price(₹)": extracted["printed_price"] or ref_price,
+        }]
+        scanned_safety = check_medicine_conflicts(scanned_med_dict, allergies, chronic_diseases)
+
+        return jsonify({
+            "scanned": extracted,
+            "reference_price": ref_price,
+            "scanned_safety": scanned_safety[0] if scanned_safety else None,
+            "equivalents": equivalents,
+        })
+    except Exception as e:
+        logger.error(f"Error in /scan-medicine: {str(e)}")
+        return jsonify({"error": f"Failed to scan medicine: {str(e)}"}), 500
+
 
 @app.route('/arena', methods=['POST'])
 def arena():
