@@ -28,6 +28,7 @@ interface Message {
   formRequest?: FormRequestState;
   isStreaming?: boolean;
   statusLabel?: string;
+  medicines?: string[];
 }
 
 const THINKING_LABELS = [
@@ -49,11 +50,12 @@ export default function Chat() {
 ]);
   const [open, setOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isMedicalConsultationLoading, setIsMedicalConsultationLoading] = useState(false);
   const [thinkingLabelIndex, setThinkingLabelIndex] = useState(0);
   const [translatingMessageId, setTranslatingMessageId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isLoading) {
+    if (!isMedicalConsultationLoading) {
       setThinkingLabelIndex(0);
       return;
     }
@@ -61,7 +63,7 @@ export default function Chat() {
       setThinkingLabelIndex((prev) => (prev + 1) % THINKING_LABELS.length);
     }, 1600);
     return () => clearInterval(interval);
-  }, [isLoading]);
+  }, [isMedicalConsultationLoading]);
   // State to track which message is currently being spoken
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   // Ref to keep track of the audio element
@@ -243,7 +245,15 @@ export default function Chat() {
         if (!line.trim()) continue;
         try {
           const evt = JSON.parse(line);
-          if (evt.event === "status" && evt.label) {
+          if (evt.event === "medicines" && Array.isArray(evt.medicines)) {
+            setMessages(prev =>
+              prev.map(msg =>
+                msg.id === streamingMsgId
+                  ? { ...msg, medicines: evt.medicines }
+                  : msg
+              )
+            );
+          } else if (evt.event === "status" && evt.label) {
             setMessages(prev =>
               prev.map(msg =>
                 msg.id === streamingMsgId
@@ -276,6 +286,7 @@ export default function Chat() {
                       currentLanguage: detectedLanguage,
                       isStreaming: false,
                       statusLabel: undefined,
+                      ...(Array.isArray(evt.medicines) ? { medicines: evt.medicines } : {}),
                     }
                   : msg
               )
@@ -313,6 +324,7 @@ export default function Chat() {
     // Add user message to chat
     setMessages(prev => [...prev, newMessage]);
     setIsLoading(true);
+    setIsMedicalConsultationLoading(true);
 
     try {
       const endpoint = getChatEndpoint();
@@ -350,6 +362,7 @@ export default function Chat() {
           role: "assistant",
           content: responseText,
           currentLanguage: detectedLanguage,
+          ...(Array.isArray(data.medicines) ? { medicines: data.medicines } : {}),
           ...(data.type === 'form_request'
             ? {
                 formRequest: {
@@ -406,6 +419,7 @@ export default function Chat() {
     );
 
     setIsLoading(true);
+    setIsMedicalConsultationLoading(true);
 
     try {
       const endpoint = getChatEndpoint();
@@ -444,6 +458,7 @@ export default function Chat() {
           role: "assistant",
           content: responseText,
           currentLanguage: detectedLanguage,
+          ...(Array.isArray(data.medicines) ? { medicines: data.medicines } : {}),
         };
         setMessages(prev => [...prev, aiResponse]);
       }
@@ -456,6 +471,7 @@ export default function Chat() {
       });
     } finally {
       setIsLoading(false);
+      setIsMedicalConsultationLoading(false);
     }
   };
 
@@ -536,9 +552,11 @@ export default function Chat() {
     return message.translatedContent?.[currentLang] || message.content;
   };
 
-  // Function to clean response content by removing asterisks
+  // Function to clean response content by removing asterisks and bracketed point counts
   const cleanResponseContent = (content: string) => {
-    return content.replace(/\*/g, '');
+    return content
+      .replace(/\*/g, '')
+      .replace(/\(\s*\d+\s*(?:points?|अंक|गुण)\s*\)/gi, '');
   };
 
   // Function to select appropriate voice - modified to always use Heera
@@ -739,6 +757,7 @@ export default function Chat() {
                       {getDisplayContent(message) && (
                         <HighlightedMedicalText
                           text={cleanResponseContent(getDisplayContent(message))}
+                          medicines={message.medicines}
                           isStreaming={message.isStreaming}
                         />
                       )}
@@ -851,10 +870,14 @@ export default function Chat() {
                   <Bot className="h-4 w-4 sm:h-5 sm:w-5 text-blue-600 dark:text-blue-300" />
                 </div>
                 <div className="rounded-2xl px-4 py-3 sm:px-5 sm:py-4 max-w-[calc(100%-2.75rem)] sm:max-w-[80%] bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200 rounded-tl-none shadow-sm">
-                  <div className="inline-flex items-center gap-2 text-sm text-blue-600 dark:text-blue-300 font-medium">
-                    <Sparkles className="h-4 w-4 animate-pulse" />
-                    <span>{THINKING_LABELS[thinkingLabelIndex]}</span>
-                  </div>
+                  {isMedicalConsultationLoading ? (
+                    <div className="inline-flex items-center gap-2 text-sm text-blue-600 dark:text-blue-300 font-medium">
+                      <Sparkles className="h-4 w-4 animate-pulse" />
+                      <span>{THINKING_LABELS[thinkingLabelIndex]}</span>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-gray-500 dark:text-gray-300">Replying...</p>
+                  )}
                 </div>
               </motion.div>
             )}

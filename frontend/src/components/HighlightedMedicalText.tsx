@@ -2,55 +2,79 @@ import React from "react";
 
 interface HighlightedMedicalTextProps {
   text: string;
+  medicines?: string[];
   isStreaming?: boolean;
 }
 
-const SECTION_HEADING_REGEX =
-  /^(General Treatment.*|Medical Treatment.*|Precautions.*|Reasons.*|When to see [Dd]octor.*|Acknowledgement and Conclusion.*|सामान्य उपचार.*|चिकित्सा उपचार.*|सावधानियां.*|कारण.*|डॉक्टर को कब दिखाएं.*|स्वीकृति और निष्कर्ष.*|वैद्यकीय उपचार.*|खबरदारी.*|डॉक्टरांना कधी भेटावे.*|ओळख आणि निष्कर्ष.*)$/;
+const SECTION_HEADINGS = new Set([
+  "general treatment",
+  "medical treatment",
+  "precautions",
+  "reasons",
+  "when to see doctor",
+  "acknowledgement and conclusion",
+  "सामान्य उपचार",
+  "चिकित्सा उपचार",
+  "सावधानियां",
+  "कारण",
+  "डॉक्टर को कब दिखाएं",
+  "स्वीकृति और निष्कर्ष",
+  "वैद्यकीय उपचार",
+  "खबरदारी",
+  "डॉक्टरांना कधी भेटावे",
+  "ओळख आणि निष्कर्ष",
+]);
 
-// Match medicine names (e.g. "Paracetamol 650mg", "Crocin", "Azithral 500mg", "Montair LC", "Pantoprazole 40mg",
-// or capitalized medicine + dosage like "Amoxicillin 500mg", or common Indian OTC/Rx names)
-const MEDICINE_PATTERN =
-  "\\b(?:Paracetamol|Crocin|Dolo(?:\\s*650)?|Azithral|Azithromycin|Montair(?:\\s*LC)?|Pantoprazole|Pan\\s*40|Augmentin|Amoxycillin|Amoxicillin|Clavulanic\\s+Acid|Cetirizine|Levocetirizine|Ibuprofen|Combiflam|Sinarest|Allegra|Azee|Omez|Omeprazole|Domperidone|Ondansetron|ORS|Electral|Meftal|Diclofenac|Ciprofloxacin|Metformin|Aspirin|Benadryl|Alex|Vicks\\s+Action\\s+500|Saridon|Disprin|Calpol|Sumo|Nicip|Zerodol)(?:\\s*\\d+(?:\\.\\d+)?\\s*(?:mg|ml|mcg|g|IU))?\\b|\\b[A-Z][a-zA-Z]+(?:\\s+[A-Z0-9]+)?\\s+\\d+(?:\\.\\d+)?\\s*(?:mg|ml|mcg|IU)\\b";
+function isSectionHeading(line: string): boolean {
+  const normalized = line.trim().replace(/:$/, "").toLowerCase();
+  return SECTION_HEADINGS.has(normalized);
+}
 
-// Match common symptoms in English, Hindi, and Marathi
-const SYMPTOM_PATTERN =
-  "\\b(?:high\\s+fever|mild\\s+fever|low\\s+grade\\s+fever|fever|migraine|headache|dry\\s+cough|wet\\s+cough|persistent\\s+cough|cough|common\\s+cold|cold|sore\\s+throat|throat\\s+pain|runny\\s+nose|running\\s+nose|congestion|vomiting|vomit|nausea|diarrhea|constipation|stomach\\s+pain|stomach\\s+ache|abdominal\\s+pain|chest\\s+pain|body\\s+ache|body\\s+pain|muscle\\s+ache|joint\\s+pain|back\\s+pain|pain|difficulty\\s+breathing|shortness\\s+of\\s+breath|breathlessness|fatigue|weakness|dizziness|vertigo|skin\\s+rash|rash|itching|allergic\\s+reaction|allergy|allergies|infection|inflammation|swelling|chills|dehydration|acidity|bloating|indigestion)\\b|(?:बुखार|तेज\\s+बुखार|सिरदर्द|खांसी|सूखी\\s+खांसी|जुकाम|गले\\s+में\\s+खराश|उल्टी|मतली|दस्त|पेट\\s+दर्द|शरीर\\s+दर्द|कमजोरी|चक्कर|एलर्जी|संक्रमण|दर्द|ताप|डोकेदुखी|खोकला|सर्दी|घसा\\s+दुखणे|मळमळ|जुलाब|पोटदुखी|अशक्तपणा|चक्कर\\s+येणे|दुखणे)";
-
-const COMBINED_REGEX = new RegExp(`(${MEDICINE_PATTERN})|(${SYMPTOM_PATTERN})`, "gi");
-
-function renderHighlightedLine(line: string, lineKey: number) {
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  COMBINED_REGEX.lastIndex = 0;
-
-  let match: RegExpExecArray | null;
-  while ((match = COMBINED_REGEX.exec(line)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(line.slice(lastIndex, match.index));
-    }
-
-    const matchedText = match[0];
-    const isMedicine = Boolean(match[1]);
-
-    parts.push(
-      <span
-        key={`${lineKey}-${match.index}`}
-        className={
-          isMedicine
-            ? "inline-block rounded-md bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 px-1.5 py-0.5 font-semibold mx-0.5"
-            : "inline-block rounded-md bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-200 px-1.5 py-0.5 font-medium mx-0.5"
-        }
-      >
-        {matchedText}
-      </span>
-    );
-
-    lastIndex = COMBINED_REGEX.lastIndex;
+function renderHighlightedLine(
+  line: string,
+  lineKey: number,
+  sortedMedicines: string[]
+): React.ReactNode {
+  if (!sortedMedicines.length) {
+    return line;
   }
 
-  if (lastIndex < line.length) {
-    parts.push(line.slice(lastIndex));
+  const lowerLine = line.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+
+  while (cursor < line.length) {
+    let earliestIdx = -1;
+    let matchedLen = 0;
+
+    for (const med of sortedMedicines) {
+      const idx = lowerLine.indexOf(med.toLowerCase(), cursor);
+      if (idx !== -1 && (earliestIdx === -1 || idx < earliestIdx)) {
+        earliestIdx = idx;
+        matchedLen = med.length;
+      }
+    }
+
+    if (earliestIdx === -1) {
+      parts.push(line.slice(cursor));
+      break;
+    }
+
+    if (earliestIdx > cursor) {
+      parts.push(line.slice(cursor, earliestIdx));
+    }
+
+    const matchedText = line.slice(earliestIdx, earliestIdx + matchedLen);
+    parts.push(
+      <strong
+        key={`${lineKey}-${earliestIdx}`}
+        className="inline-block rounded-md bg-emerald-100 dark:bg-emerald-900/50 text-emerald-900 dark:text-emerald-200 px-1.5 py-0.5 font-bold mx-0.5"
+      >
+        {matchedText}
+      </strong>
+    );
+
+    cursor = earliestIdx + matchedLen;
   }
 
   return parts.length > 0 ? parts : line;
@@ -58,9 +82,14 @@ function renderHighlightedLine(line: string, lineKey: number) {
 
 export function HighlightedMedicalText({
   text,
+  medicines = [],
   isStreaming = false,
 }: HighlightedMedicalTextProps) {
   const lines = text.split("\n");
+  // Sort longest-first so full names like "Augmentin 625 Duo Tablet" match before shorter substrings
+  const sortedMedicines = [...new Set(medicines.map((m) => m.trim()).filter(Boolean))].sort(
+    (a, b) => b.length - a.length
+  );
 
   return (
     <div className="space-y-1.5 text-sm leading-relaxed break-words">
@@ -70,7 +99,7 @@ export function HighlightedMedicalText({
           return <div key={idx} className="h-1.5" />;
         }
 
-        if (SECTION_HEADING_REGEX.test(trimmed)) {
+        if (isSectionHeading(trimmed)) {
           return (
             <div
               key={idx}
@@ -83,7 +112,7 @@ export function HighlightedMedicalText({
 
         return (
           <div key={idx}>
-            {renderHighlightedLine(line, idx)}
+            {renderHighlightedLine(line, idx, sortedMedicines)}
             {isStreaming && idx === lines.length - 1 && (
               <span className="inline-block w-1.5 h-4 ml-1 align-middle bg-blue-500 animate-pulse rounded-sm" />
             )}

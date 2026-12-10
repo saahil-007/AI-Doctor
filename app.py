@@ -66,12 +66,12 @@ Then, optionally collect:
 - More details
 - Vitals (optional)
 
-After collecting all information, provide a structured response with these sections:
-1. General Treatment (5 points)
-2. Medical Treatment (5 points) - For medicines, use format: "Take [Medicine Name] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation]"
-3. Precautions (3 points)
-4. Reasons (3 points)
-5. When to see doctor (2 points)
+After collecting all information, provide a structured response with these sections (without any bracketed point counts):
+1. General Treatment
+2. Medical Treatment - For medicines, use format: "Take [Medicine Name] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation]"
+3. Precautions
+4. Reasons
+5. When to see doctor
 6. Acknowledgement and Conclusion
 
 IMPORTANT: In Medical Treatment section, show short composition instead of manufacturer.""",
@@ -91,12 +91,12 @@ Then, optionally collect:
 - More details
 - Vitals (optional)
 
-After collecting all information, provide a structured response with these sections:
-1. General Treatment (5 points)
-2. Medical Treatment (5 points) - For medicines, use format: "Take [Medicine Name] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation]"
-3. Precautions (3 points)
-4. Reasons (3 points)
-5. When to see doctor (2 points)
+After collecting all information, provide a structured response with these sections (without any bracketed point counts):
+1. General Treatment
+2. Medical Treatment - For medicines, use format: "Take [Medicine Name] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation]"
+3. Precautions
+4. Reasons
+5. When to see doctor
 6. Acknowledgement and Conclusion
 
 IMPORTANT: In Medical Treatment section, show short composition instead of manufacturer.""",
@@ -116,12 +116,12 @@ Then, optionally collect:
 - More details
 - Vitals (optional)
 
-After collecting all information, provide a structured response with these sections:
-1. General Treatment (5 points)
-2. Medical Treatment (5 points) - For medicines, use format: "Take [Medicine Name] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation]"
-3. Precautions (3 points)
-4. Reasons (3 points)
-5. When to see doctor (2 points)
+After collecting all information, provide a structured response with these sections (without any bracketed point counts):
+1. General Treatment
+2. Medical Treatment - For medicines, use format: "Take [Medicine Name] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation]"
+3. Precautions
+4. Reasons
+5. When to see doctor
 6. Acknowledgement and Conclusion
 
 IMPORTANT: In Medical Treatment section, show short composition instead of manufacturer."""
@@ -453,13 +453,13 @@ def provide_medical_response_arena(user_id, model_name, original_message):
     
     # Add instruction about mode based on query type
     prompt += "\n\nCRITICAL INSTRUCTIONS: User has medical concerns. You MUST follow the EXACT structured format from the system prompt with these specific requirements:"
-    prompt += "\n1. General Treatment (5 points) - exactly 5 bullet points"
-    prompt += "\n2. Medical Treatment (5 points) - exactly 5 bullet points"
-    prompt += "\n3. Precautions (3 points) - exactly 3 bullet points" 
-    prompt += "\n4. Reasons (3 points) - exactly 3 bullet points"
-    prompt += "\n5. When to see doctor (2 points) - exactly 2 bullet points"
-    prompt += "\n6. Acknowledgement and Conclusion - exactly 1 section"
-    prompt += "\nUse the EXACT section titles as shown in the system prompt example."
+    prompt += "\n1. General Treatment - 5 bullet points"
+    prompt += "\n2. Medical Treatment - 5 bullet points"
+    prompt += "\n3. Precautions - 3 bullet points" 
+    prompt += "\n4. Reasons - 3 bullet points"
+    prompt += "\n5. When to see doctor - 2 bullet points"
+    prompt += "\n6. Acknowledgement and Conclusion - 1 section"
+    prompt += "\nUse the EXACT section titles without any bracketed point counts (do NOT include '(5 points)', '(3 points)', or '(2 points)')."
     prompt += "\nUse bullet points with hyphens as shown in the example."
     
     logger.info(f"Sending prompt to {model_name}: {prompt[:100]}...")  # Log first 100 chars
@@ -538,11 +538,7 @@ def initialize_gemini():
         print("Google GenAI model instance created successfully")
         logger.info("Google GenAI model instance created successfully")
         
-        # Test the client with a simple request
-        print("Testing client accessibility...")
-        generate_content = getattr(gemini_model, 'generate_content')
-        test_response = generate_content("Explain how AI works in a few words")
-        print(f"Test response: {test_response.text}")
+        # Model initialized without blocking startup network test for faster cold starts
         print("Client initialized successfully")
         logger.info("Client initialized successfully")
         gemini_available = True
@@ -1009,20 +1005,20 @@ def provide_medical_response(user_id, original_message, response_language, sourc
     
     # Add instruction about mode based on query type for a full-fledged AI bot
     prompt += "\n\nCRITICAL INSTRUCTIONS: User has medical concerns. You MUST follow the EXACT structured format from the system prompt with these specific requirements:"
-    prompt += "\n1. General Treatment (5 points) - exactly 5 bullet points"
-    prompt += "\n2. Medical Treatment (5 points) - exactly 5 bullet points"
-    prompt += "\n3. Precautions (3 points) - exactly 3 bullet points" 
-    prompt += "\n4. Reasons (3 points) - exactly 3 bullet points"
-    prompt += "\n5. When to see doctor (2 points) - exactly 2 bullet points"
-    prompt += "\n6. Acknowledgement and Conclusion - exactly 1 section"
-    prompt += "\nUse the EXACT section titles as shown in the system prompt example."
+    prompt += "\n1. General Treatment - 5 bullet points"
+    prompt += "\n2. Medical Treatment - 5 bullet points"
+    prompt += "\n3. Precautions - 3 bullet points" 
+    prompt += "\n4. Reasons - 3 bullet points"
+    prompt += "\n5. When to see doctor - 2 bullet points"
+    prompt += "\n6. Acknowledgement and Conclusion - 1 section"
+    prompt += "\nUse the EXACT section titles without any bracketed point counts (do NOT include '(5 points)', '(3 points)', or '(2 points)')."
     prompt += "\nUse bullet points with hyphens as shown in the example."
     # Add specific instruction to respond in the user's language
     prompt += f"\n\nIMPORTANT: Respond in the same language as the user's message: {original_message}"
     
     # Add specific instruction about suggesting Indian medicines with dosage when appropriate
     if symptoms_info:
-        prompt += f"\n\nADDITIONAL INSTRUCTIONS: Based on the symptoms described ('{symptoms_info}'), when providing medical treatment recommendations in the 'Medical Treatment' section, provide exactly 5 treatment points including relevant Indian medicines with specific dosage instructions (e.g., 'take three times a day', 'take twice daily'). Include the medicine name, manufacturer, key composition, dosage frequency, and duration when suggesting medicines. ALWAYS explain WHY each medicine is being suggested for specific symptoms. Always emphasize that these are suggestions and a doctor's consultation is necessary for proper diagnosis and prescription.\n\nEXAMPLE FORMAT:\nMedical Treatment (5 points):\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n(Repeat for exactly 5 points)"
+        prompt += f"\n\nADDITIONAL INSTRUCTIONS: Based on the symptoms described ('{symptoms_info}'), when providing medical treatment recommendations in the 'Medical Treatment' section, provide 5 treatment points including relevant Indian medicines with specific dosage instructions (e.g., 'take three times a day', 'take twice daily'). Include the medicine name, manufacturer, key composition, dosage frequency, and duration when suggesting medicines. ALWAYS explain WHY each medicine is being suggested for specific symptoms. Always emphasize that these are suggestions and a doctor's consultation is necessary for proper diagnosis and prescription.\n\nEXAMPLE FORMAT:\nMedical Treatment:\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n(Repeat for 5 points)"
     
     logger.info(f"Sending prompt to Gemini: {prompt[:100]}...")  # Log first 100 chars
     
@@ -1068,6 +1064,23 @@ def provide_medical_response(user_id, original_message, response_language, sourc
     return Response(cleaned_response, mimetype='text/plain')
 
 
+def _get_symptoms_and_medicines(user_id, original_message=""):
+    """Get symptoms string and fetched medicine list from indian_medicines.json."""
+    symptoms_info = ""
+    if user_id in chat_context and "collected_variables" in chat_context[user_id]:
+        variables = chat_context[user_id]["collected_variables"]
+        if "symptom_specifications" in variables and variables["symptom_specifications"] and variables["symptom_specifications"] != "None reported":
+            symptoms_info = variables["symptom_specifications"]
+        elif "more_details" in variables and variables["more_details"] and variables["more_details"] != "None reported":
+            symptoms_info = variables["more_details"]
+    if not symptoms_info and original_message:
+        symptoms_info = original_message
+
+    relevant_medicines = search_indian_medicines_for_symptoms(symptoms_info, max_results=5) if symptoms_info else []
+    medicine_names = [m["name"] for m in relevant_medicines if isinstance(m, dict) and m.get("name")]
+    return symptoms_info, relevant_medicines, medicine_names
+
+
 def _build_medical_prompt(user_id, original_message):
     """Build the full medical consultation prompt from user context and dataset suggestions."""
     prompt = SYSTEM_PROMPT.format(user_message=original_message)
@@ -1075,41 +1088,37 @@ def _build_medical_prompt(user_id, original_message):
     if patient_context:
         prompt += patient_context
 
-    symptoms_info = ""
-    if user_id in chat_context and "collected_variables" in chat_context[user_id]:
-        variables = chat_context[user_id]["collected_variables"]
-        if "symptom_specifications" in variables and variables["symptom_specifications"]:
-            symptoms_info = variables["symptom_specifications"]
-        elif "more_details" in variables and variables["more_details"]:
-            symptoms_info = variables["more_details"]
+    symptoms_info, relevant_medicines, medicine_names = _get_symptoms_and_medicines(user_id, original_message)
 
     if symptoms_info:
-        medicine_suggestions = get_contextual_medicine_suggestions(symptoms_info)
+        medicine_suggestions = get_contextual_medicine_suggestions(symptoms_info, relevant_medicines=relevant_medicines)
         if medicine_suggestions:
             prompt += f"\n\n{medicine_suggestions}"
 
     prompt += "\n\nCRITICAL INSTRUCTIONS: User has medical concerns. You MUST follow the EXACT structured format from the system prompt with these specific requirements:"
-    prompt += "\n1. General Treatment (5 points) - exactly 5 bullet points"
-    prompt += "\n2. Medical Treatment (5 points) - exactly 5 bullet points"
-    prompt += "\n3. Precautions (3 points) - exactly 3 bullet points"
-    prompt += "\n4. Reasons (3 points) - exactly 3 bullet points"
-    prompt += "\n5. When to see doctor (2 points) - exactly 2 bullet points"
-    prompt += "\n6. Acknowledgement and Conclusion - exactly 1 section"
-    prompt += "\nUse the EXACT section titles as shown in the system prompt example."
+    prompt += "\n1. General Treatment - 5 bullet points"
+    prompt += "\n2. Medical Treatment - 5 bullet points"
+    prompt += "\n3. Precautions - 3 bullet points"
+    prompt += "\n4. Reasons - 3 bullet points"
+    prompt += "\n5. When to see doctor - 2 bullet points"
+    prompt += "\n6. Acknowledgement and Conclusion - 1 section"
+    prompt += "\nUse the EXACT section titles without any bracketed point counts (do NOT include '(5 points)', '(3 points)', or '(2 points)')."
     prompt += "\nUse bullet points with hyphens as shown in the example."
     prompt += f"\n\nIMPORTANT: Respond in the same language as the user's message: {original_message}"
 
     if symptoms_info:
-        prompt += f"\n\nADDITIONAL INSTRUCTIONS: Based on the symptoms described ('{symptoms_info}'), when providing medical treatment recommendations in the 'Medical Treatment' section, provide exactly 5 treatment points including relevant Indian medicines with specific dosage instructions (e.g., 'take three times a day', 'take twice daily'). Include the medicine name, manufacturer, key composition, dosage frequency, and duration when suggesting medicines. ALWAYS explain WHY each medicine is being suggested for specific symptoms. Always emphasize that these are suggestions and a doctor's consultation is necessary for proper diagnosis and prescription.\n\nEXAMPLE FORMAT:\nMedical Treatment (5 points):\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n(Repeat for exactly 5 points)"
+        prompt += f"\n\nADDITIONAL INSTRUCTIONS: Based on the symptoms described ('{symptoms_info}'), when providing medical treatment recommendations in the 'Medical Treatment' section, provide 5 treatment points including relevant Indian medicines with specific dosage instructions (e.g., 'take three times a day', 'take twice daily'). Include the medicine name, manufacturer, key composition, dosage frequency, and duration when suggesting medicines. ALWAYS explain WHY each medicine is being suggested for specific symptoms. Always emphasize that these are suggestions and a doctor's consultation is necessary for proper diagnosis and prescription.\n\nEXAMPLE FORMAT:\nMedical Treatment:\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n(Repeat for 5 points)"
 
-    return prompt
+    return prompt, medicine_names
 
 
 def stream_medical_response(user_id, original_message, response_language, source_language):
     """Stream the medical response as NDJSON chunks with status updates."""
-    prompt = _build_medical_prompt(user_id, original_message)
+    prompt, medicine_names = _build_medical_prompt(user_id, original_message)
 
     def generate():
+        if medicine_names:
+            yield json.dumps({"event": "medicines", "medicines": medicine_names}) + "\n"
         yield json.dumps({"event": "status", "label": "Thinking through your symptoms..."}) + "\n"
         yield json.dumps({"event": "status", "label": "Cross-checking allergies & medical history..."}) + "\n"
         yield json.dumps({"event": "status", "label": "Brainstorming safe Indian medicines & care plan..."}) + "\n"
@@ -1145,7 +1154,7 @@ def stream_medical_response(user_id, original_message, response_language, source
             yield json.dumps({"event": "status", "label": "Translating full response..."}) + "\n"
             final_text = translate_full_text(cleaned_response, response_language)
 
-        yield json.dumps({"event": "done", "content": final_text}) + "\n"
+        yield json.dumps({"event": "done", "content": final_text, "medicines": medicine_names}) + "\n"
 
     return Response(stream_with_context(generate()), mimetype='application/x-ndjson')
 
@@ -1231,7 +1240,7 @@ def is_medical_query(message):
 
 def is_simple_greeting(message):
     """Check if the message is a simple greeting"""
-    message_lower = message.lower().strip()
+    message_lower = re.sub(r'[^\w\s]', '', message.lower()).strip()
     # Check for exact matches and simple greetings
     if message_lower in SIMPLE_GREETINGS:
         # Even if it's a greeting, check if it contains medical content
@@ -1280,6 +1289,8 @@ def clean_response(response_text):
     cleaned = '\n'.join(line.strip() for line in cleaned.split('\n'))
     # Remove any remaining standalone formatting characters
     cleaned = re.sub(r'^\s*[*#]+\s*$', '', cleaned, flags=re.MULTILINE)
+    # Remove bracketed point counts like (5 points), (3 points), (2 points), (5 अंक), (5 गुण)
+    cleaned = re.sub(r'\(\s*\d+\s*(?:points?|अंक|गुण)\s*\)', '', cleaned, flags=re.IGNORECASE)
     # Ensure complete sentences in bullet points
     cleaned = re.sub(r'-\s*\n', '- ', cleaned)
     return cleaned
@@ -1339,11 +1350,13 @@ def chat():
             if stream:
                 return stream_medical_response(user_id, original_symptom, response_language, source_language)
 
+            _, _, medicine_names = _get_symptoms_and_medicines(user_id, original_symptom)
             medical_resp = provide_medical_response(user_id, original_symptom, response_language, source_language)
             response_text = medical_resp.get_data(as_text=True)
             return jsonify({
                 "type": "medical_response",
-                "content": response_text
+                "content": response_text,
+                "medicines": medicine_names
             })
         
         # Store the original message for AI processing
@@ -1713,12 +1726,13 @@ def search_indian_medicines_for_symptoms(symptoms, max_results=5):
     relevant_medicines.sort(key=lambda x: x[1], reverse=True)
     return [medicine for medicine, score in relevant_medicines[:max_results]]
 
-def get_contextual_medicine_suggestions(symptoms):
+def get_contextual_medicine_suggestions(symptoms, relevant_medicines=None):
     """
     Get medicine suggestions based on symptoms for use in the AI prompt.
     
     Args:
         symptoms (str): Symptom description
+        relevant_medicines (list, optional): Pre-fetched list of medicine dicts
         
     Returns:
         str: Formatted medicine suggestions with dosage examples
@@ -1726,15 +1740,16 @@ def get_contextual_medicine_suggestions(symptoms):
     if not symptoms:
         return ""
     
-    # Search for relevant medicines
-    relevant_medicines = search_indian_medicines_for_symptoms(symptoms, max_results=5)
+    # Search for relevant medicines if not already fetched
+    if relevant_medicines is None:
+        relevant_medicines = search_indian_medicines_for_symptoms(symptoms, max_results=5)
     
     if not relevant_medicines:
         return ""
     
     # Format suggestions with dosage examples in a way that's easy for AI to incorporate
-    suggestions = "EXAMPLE MEDICAL TREATMENT FORMAT FOR FEVER AND COLD:\n"
-    suggestions += "Medical Treatment (5 points):\n"
+    suggestions = "EXAMPLE MEDICAL TREATMENT FORMAT:\n"
+    suggestions += "Medical Treatment:\n"
     count = 1
     for medicine in relevant_medicines:
         # Determine dosage based on medicine type
