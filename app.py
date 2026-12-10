@@ -4,7 +4,7 @@ import re
 import json
 import urllib.request
 import urllib.parse
-from flask import Flask, request, jsonify, Response, send_from_directory  # pyright: ignore[reportMissingImports]
+from flask import Flask, request, jsonify, Response, send_from_directory, stream_with_context  # pyright: ignore[reportMissingImports]
 from flask_cors import CORS  # pyright: ignore[reportMissingModuleSource]
 from dotenv import load_dotenv  # pyright: ignore[reportMissingImports]
 from collections import deque
@@ -1067,6 +1067,88 @@ def provide_medical_response(user_id, original_message, response_language, sourc
     
     return Response(cleaned_response, mimetype='text/plain')
 
+
+def _build_medical_prompt(user_id, original_message):
+    """Build the full medical consultation prompt from user context and dataset suggestions."""
+    prompt = SYSTEM_PROMPT.format(user_message=original_message)
+    patient_context = get_user_context_prompt(user_id)
+    if patient_context:
+        prompt += patient_context
+
+    symptoms_info = ""
+    if user_id in chat_context and "collected_variables" in chat_context[user_id]:
+        variables = chat_context[user_id]["collected_variables"]
+        if "symptom_specifications" in variables and variables["symptom_specifications"]:
+            symptoms_info = variables["symptom_specifications"]
+        elif "more_details" in variables and variables["more_details"]:
+            symptoms_info = variables["more_details"]
+
+    if symptoms_info:
+        medicine_suggestions = get_contextual_medicine_suggestions(symptoms_info)
+        if medicine_suggestions:
+            prompt += f"\n\n{medicine_suggestions}"
+
+    prompt += "\n\nCRITICAL INSTRUCTIONS: User has medical concerns. You MUST follow the EXACT structured format from the system prompt with these specific requirements:"
+    prompt += "\n1. General Treatment (5 points) - exactly 5 bullet points"
+    prompt += "\n2. Medical Treatment (5 points) - exactly 5 bullet points"
+    prompt += "\n3. Precautions (3 points) - exactly 3 bullet points"
+    prompt += "\n4. Reasons (3 points) - exactly 3 bullet points"
+    prompt += "\n5. When to see doctor (2 points) - exactly 2 bullet points"
+    prompt += "\n6. Acknowledgement and Conclusion - exactly 1 section"
+    prompt += "\nUse the EXACT section titles as shown in the system prompt example."
+    prompt += "\nUse bullet points with hyphens as shown in the example."
+    prompt += f"\n\nIMPORTANT: Respond in the same language as the user's message: {original_message}"
+
+    if symptoms_info:
+        prompt += f"\n\nADDITIONAL INSTRUCTIONS: Based on the symptoms described ('{symptoms_info}'), when providing medical treatment recommendations in the 'Medical Treatment' section, provide exactly 5 treatment points including relevant Indian medicines with specific dosage instructions (e.g., 'take three times a day', 'take twice daily'). Include the medicine name, manufacturer, key composition, dosage frequency, and duration when suggesting medicines. ALWAYS explain WHY each medicine is being suggested for specific symptoms. Always emphasize that these are suggestions and a doctor's consultation is necessary for proper diagnosis and prescription.\n\nEXAMPLE FORMAT:\nMedical Treatment (5 points):\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n(Repeat for exactly 5 points)"
+
+    return prompt
+
+
+def stream_medical_response(user_id, original_message, response_language, source_language):
+    """Stream the medical response as NDJSON chunks with status updates."""
+    prompt = _build_medical_prompt(user_id, original_message)
+
+    def generate():
+        yield json.dumps({"event": "status", "label": "Thinking through your symptoms..."}) + "\n"
+        yield json.dumps({"event": "status", "label": "Cross-checking allergies & medical history..."}) + "\n"
+        yield json.dumps({"event": "status", "label": "Brainstorming safe Indian medicines & care plan..."}) + "\n"
+
+        full_raw = ""
+        try:
+            if gemini_model is None:
+                raise Exception("Gemini model not available")
+
+            generate_content = getattr(gemini_model, 'generate_content')
+            response_stream = generate_content(prompt, stream=True)
+            for chunk in response_stream:
+                chunk_text = getattr(chunk, 'text', '') or ''
+                if chunk_text:
+                    full_raw += chunk_text
+                    # Clean markdown symbols lightly per chunk for smooth display
+                    display_chunk = chunk_text.replace('*', '').replace('#', '')
+                    yield json.dumps({"event": "chunk", "text": display_chunk}) + "\n"
+        except Exception as e:
+            logger.error(f"Error streaming content with Gemini: {str(e)}")
+            error_response = "I'm currently experiencing technical difficulties. Please try again later."
+            add_to_chat_history(user_id, "assistant", error_response)
+            reset_user_context(user_id)
+            yield json.dumps({"event": "error", "content": error_response}) + "\n"
+            return
+
+        cleaned_response = clean_response(full_raw)
+        add_to_chat_history(user_id, "assistant", cleaned_response)
+        reset_user_context(user_id)
+
+        final_text = cleaned_response
+        if response_language != 'en':
+            yield json.dumps({"event": "status", "label": "Translating full response..."}) + "\n"
+            final_text = translate_full_text(cleaned_response, response_language)
+
+        yield json.dumps({"event": "done", "content": final_text}) + "\n"
+
+    return Response(stream_with_context(generate()), mimetype='application/x-ndjson')
+
 # Create Flask app - updated to serve React frontend
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024  # Increase to 50MB limit for larger requests
@@ -1219,6 +1301,7 @@ def chat():
         source_language = data.get('source_language', 'en') if data else 'en'
         user_id = data.get('user_id', 'default_user') if data else 'default_user'
         structured = bool(data.get('structured', False)) if data else False
+        stream = bool(data.get('stream', False)) if data else False
         form_data = data.get('form_data', None) if data else None
         
         # Log the translation parameters for debugging
@@ -1253,6 +1336,9 @@ def chat():
             if original_symptom:
                 add_to_chat_history(user_id, "user", original_symptom)
             
+            if stream:
+                return stream_medical_response(user_id, original_symptom, response_language, source_language)
+
             medical_resp = provide_medical_response(user_id, original_symptom, response_language, source_language)
             response_text = medical_resp.get_data(as_text=True)
             return jsonify({
@@ -1325,6 +1411,8 @@ def chat():
             if next_variable:
                 if all_required_collected:
                     # All required variables collected, provide medical response
+                    if stream:
+                        return stream_medical_response(user_id, original_message, response_language, source_language)
                     medical_resp = provide_medical_response(user_id, original_message, response_language, source_language)
                     if structured:
                         return jsonify({"type": "medical_response", "content": medical_resp.get_data(as_text=True)})
@@ -1353,6 +1441,8 @@ def chat():
                         return Response(question, mimetype='text/plain')
             else:
                 # All variables collected, provide medical response
+                if stream:
+                    return stream_medical_response(user_id, original_message, response_language, source_language)
                 medical_resp = provide_medical_response(user_id, original_message, response_language, source_language)
                 if structured:
                     return jsonify({"type": "medical_response", "content": medical_resp.get_data(as_text=True)})

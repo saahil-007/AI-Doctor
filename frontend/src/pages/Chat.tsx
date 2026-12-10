@@ -1,11 +1,12 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
-import { LayoutDashboard, MessageSquare, Settings, LogOut, Bot, Languages, Volume2, VolumeX, ArrowLeftRight } from "lucide-react";
+import { LayoutDashboard, MessageSquare, Settings, LogOut, Bot, Volume2, VolumeX, ArrowLeftRight, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
 import { AIInput } from "@/components/ui/ai-input";
 import { useToast } from "@/hooks/use-toast";
 import { PatientDetailsForm, PatientDetailsData } from "@/components/PatientDetailsForm";
+import { HighlightedMedicalText } from "@/components/HighlightedMedicalText";
 
 interface FormRequestState {
   originalSymptom: string;
@@ -25,7 +26,17 @@ interface Message {
   };
   currentLanguage?: 'en' | 'hi' | 'mr';
   formRequest?: FormRequestState;
+  isStreaming?: boolean;
+  statusLabel?: string;
 }
+
+const THINKING_LABELS = [
+  "Thinking...",
+  "Analyzing your symptoms...",
+  "Brainstorming safe remedies...",
+  "Checking medicine compatibility...",
+  "Preparing your care plan...",
+];
 
 export default function Chat() {
   const [messages, setMessages] = useState<Message[]>([
@@ -38,7 +49,19 @@ export default function Chat() {
 ]);
   const [open, setOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [thinkingLabelIndex, setThinkingLabelIndex] = useState(0);
   const [translatingMessageId, setTranslatingMessageId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isLoading) {
+      setThinkingLabelIndex(0);
+      return;
+    }
+    const interval = setInterval(() => {
+      setThinkingLabelIndex((prev) => (prev + 1) % THINKING_LABELS.length);
+    }, 1600);
+    return () => clearInterval(interval);
+  }, [isLoading]);
   // State to track which message is currently being spoken
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   // Ref to keep track of the audio element
@@ -186,6 +209,98 @@ export default function Chat() {
     return window.location.hostname === 'localhost' ? `${baseUrl}/chat` : '/api/chat';
   };
 
+  const consumeNdjsonStream = async (response: Response, streamingMsgId: string) => {
+    const reader = response.body?.getReader();
+    if (!reader) {
+      throw new Error("Streaming response body is not readable");
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let accumulatedText = "";
+
+    setMessages(prev => [
+      ...prev,
+      {
+        id: streamingMsgId,
+        role: "assistant",
+        content: "",
+        currentLanguage: 'en',
+        isStreaming: true,
+        statusLabel: "Thinking...",
+      },
+    ]);
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const evt = JSON.parse(line);
+          if (evt.event === "status" && evt.label) {
+            setMessages(prev =>
+              prev.map(msg =>
+                msg.id === streamingMsgId
+                  ? { ...msg, statusLabel: evt.label }
+                  : msg
+              )
+            );
+          } else if (evt.event === "chunk" && evt.text) {
+            accumulatedText += evt.text;
+            setMessages(prev =>
+              prev.map(msg =>
+                msg.id === streamingMsgId
+                  ? {
+                      ...msg,
+                      content: accumulatedText,
+                      statusLabel: undefined,
+                    }
+                  : msg
+              )
+            );
+          } else if (evt.event === "done") {
+            const finalContent = evt.content || accumulatedText;
+            const detectedLanguage = detectLanguage(finalContent);
+            setMessages(prev =>
+              prev.map(msg =>
+                msg.id === streamingMsgId
+                  ? {
+                      ...msg,
+                      content: finalContent,
+                      currentLanguage: detectedLanguage,
+                      isStreaming: false,
+                      statusLabel: undefined,
+                    }
+                  : msg
+              )
+            );
+          } else if (evt.event === "error") {
+            setMessages(prev =>
+              prev.map(msg =>
+                msg.id === streamingMsgId
+                  ? {
+                      ...msg,
+                      content: evt.content || "Sorry, something went wrong.",
+                      isStreaming: false,
+                      statusLabel: undefined,
+                    }
+                  : msg
+              )
+            );
+          }
+        } catch {
+          // Ignore malformed partial lines
+        }
+      }
+    }
+  };
+
   const handleSubmit = async (value: string) => {
     if (!value.trim() || isLoading) return;
 
@@ -206,14 +321,15 @@ export default function Chat() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Accept': 'application/json',
+          'Accept': 'application/json, application/x-ndjson',
         },
         body: JSON.stringify({
           message: value,
           language: 'en',
           translate_to: 'en',
           source_language: 'en',
-          structured: true
+          structured: true,
+          stream: true,
         }),
       });
 
@@ -222,7 +338,9 @@ export default function Chat() {
       }
 
       const contentType = response.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
+      if (contentType.includes('application/x-ndjson')) {
+        await consumeNdjsonStream(response, (Date.now() + 1).toString());
+      } else if (contentType.includes('application/json')) {
         const data = await response.json();
         const responseText = data.content || '';
         const detectedLanguage = detectLanguage(responseText);
@@ -295,12 +413,13 @@ export default function Chat() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Accept': 'application/json',
+          'Accept': 'application/x-ndjson, application/json',
         },
         body: JSON.stringify({
           message: originalSymptom,
           original_symptom: originalSymptom,
           structured: true,
+          stream: true,
           form_data: formData,
           language: 'en',
           translate_to: 'en',
@@ -312,17 +431,22 @@ export default function Chat() {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
 
-      const data = await response.json();
-      const responseText = data.content || '';
-      const detectedLanguage = detectLanguage(responseText);
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType.includes('application/x-ndjson')) {
+        await consumeNdjsonStream(response, (Date.now() + 1).toString());
+      } else {
+        const data = await response.json();
+        const responseText = data.content || '';
+        const detectedLanguage = detectLanguage(responseText);
 
-      const aiResponse: Message = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-        content: responseText,
-        currentLanguage: detectedLanguage,
-      };
-      setMessages(prev => [...prev, aiResponse]);
+        const aiResponse: Message = {
+          id: (Date.now() + 1).toString(),
+          role: "assistant",
+          content: responseText,
+          currentLanguage: detectedLanguage,
+        };
+        setMessages(prev => [...prev, aiResponse]);
+      }
     } catch (error) {
       console.error("Error submitting patient details:", error);
       toast({
@@ -605,8 +729,19 @@ export default function Chat() {
                   )}
                 >
                   {message.role === "assistant" ? (
-                    <div className="text-sm whitespace-pre-wrap break-words">
-                      {cleanResponseContent(getDisplayContent(message))}
+                    <div className="text-sm break-words">
+                      {message.statusLabel && (
+                        <div className="mb-2 inline-flex items-center gap-2 rounded-full bg-blue-50 dark:bg-blue-900/40 border border-blue-200 dark:border-blue-800 px-3 py-1 text-xs font-medium text-blue-700 dark:text-blue-200">
+                          <Sparkles className="h-3.5 w-3.5 animate-pulse" />
+                          <span>{message.statusLabel}</span>
+                        </div>
+                      )}
+                      {getDisplayContent(message) && (
+                        <HighlightedMedicalText
+                          text={cleanResponseContent(getDisplayContent(message))}
+                          isStreaming={message.isStreaming}
+                        />
+                      )}
                       {message.formRequest && (
                         <PatientDetailsForm
                           initialValues={message.formRequest.extractedVariables}
@@ -706,7 +841,7 @@ export default function Chat() {
                 </div>
               </motion.div>
             ))}
-            {isLoading && (
+            {isLoading && !messages.some(m => m.isStreaming) && (
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -716,7 +851,10 @@ export default function Chat() {
                   <Bot className="h-4 w-4 sm:h-5 sm:w-5 text-blue-600 dark:text-blue-300" />
                 </div>
                 <div className="rounded-2xl px-4 py-3 sm:px-5 sm:py-4 max-w-[calc(100%-2.75rem)] sm:max-w-[80%] bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200 rounded-tl-none shadow-sm">
-                  <p className="text-sm">Thinking...</p>
+                  <div className="inline-flex items-center gap-2 text-sm text-blue-600 dark:text-blue-300 font-medium">
+                    <Sparkles className="h-4 w-4 animate-pulse" />
+                    <span>{THINKING_LABELS[thinkingLabelIndex]}</span>
+                  </div>
                 </div>
               </motion.div>
             )}
