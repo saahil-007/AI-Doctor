@@ -38,6 +38,8 @@ Thumbs.db
 /frontend/node_modules/
 /frontend/.env
 /frontend/bun.lockb
+/frontend/dist/
+
 
 # Logs
 *.log
