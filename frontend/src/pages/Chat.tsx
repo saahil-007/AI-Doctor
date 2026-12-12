@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
-import { LayoutDashboard, MessageSquare, Settings, Bot, Volume2, VolumeX, ArrowLeftRight, Sparkles, Camera, Users, RotateCcw, Loader2 } from "lucide-react";
+import { LayoutDashboard, MessageSquare, Settings, Bot, Volume2, VolumeX, ArrowLeftRight, Sparkles, Camera, Users, RotateCcw, Loader2, Stethoscope } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
 import { AIInput } from "@/components/ui/ai-input";
@@ -9,11 +9,19 @@ import { useToast } from "@/hooks/use-toast";
 import { PatientDetailsForm, PatientDetailsData } from "@/components/PatientDetailsForm";
 import { HighlightedMedicalText } from "@/components/HighlightedMedicalText";
 import { MedicineSafetyCard, MedicineSafetyItem } from "@/components/MedicineSafetyCard";
+import { MedicineScanCard, MedicineScanResult } from "@/components/MedicineScanCard";
 import { RedFlagEscalationCard } from "@/components/RedFlagEscalationCard";
 import { FamilyLockerModal } from "@/components/FamilyLockerModal";
 import { MedicineScannerModal } from "@/components/MedicineScannerModal";
 import { ChatHistorySidebar } from "@/components/ChatHistorySidebar";
 import { OptionalSignInPill, SidebarAccountControl, useAppAuth } from "@/lib/clerkAuth";
+import {
+  DEFAULT_HELPLINES_FALLBACK,
+  RegionHelplinesData,
+  buildNearbyDoctorUrl,
+  fetchRegionHelplines,
+  requestPreciseRegionHelplines,
+} from "@/lib/regionHelplines";
 import {
   ConversationSummary,
   PersistedMessage,
@@ -63,6 +71,8 @@ interface Message {
   statusLabel?: string;
   medicines?: string[];
   medicineSafety?: MedicineSafetyItem[];
+  scanResult?: MedicineScanResult;
+  attachedImageUrl?: string;
   isMedicalConsultation?: boolean;
   consultationSymptom?: string;
   consultationDetails?: Partial<PatientDetailsData>;
@@ -115,6 +125,7 @@ function toPersistedMessages(convId: string, items: Message[]): PersistedMessage
         formRequest: m.formRequest,
         medicines: m.medicines,
         medicineSafety: m.medicineSafety,
+        scanResult: m.scanResult,
         isMedicalConsultation: m.isMedicalConsultation,
         consultationSymptom: m.consultationSymptom,
         consultationDetails: m.consultationDetails,
@@ -133,6 +144,7 @@ function mapPersistedMessage(item: PersistedMessage): Message {
     formRequest: meta.formRequest,
     medicines: meta.medicines,
     medicineSafety: meta.medicineSafety,
+    scanResult: meta.scanResult,
     isMedicalConsultation: meta.isMedicalConsultation,
     consultationSymptom: meta.consultationSymptom,
     consultationDetails: meta.consultationDetails,
@@ -163,6 +175,9 @@ export default function Chat() {
 
   const [messages, setMessages] = useState<Message[]>([DEFAULT_WELCOME_MESSAGE]);
   const [consultationProfile, setConsultationProfile] = useState<Partial<PatientDetailsData> | null>(null);
+  const [memorySummary, setMemorySummary] = useState<string>("");
+  const [regionData, setRegionData] = useState<RegionHelplinesData>(DEFAULT_HELPLINES_FALLBACK);
+  const [isUpdatingLocation, setIsUpdatingLocation] = useState(false);
   const [familyProfiles, setFamilyProfiles] = useState<FamilyProfile[]>(() => loadFamilyProfiles());
   const [activeProfileId, setActiveProfileIdState] = useState<string | null>(() => getActiveProfileId());
   const [showLockerModal, setShowLockerModal] = useState(false);
@@ -172,6 +187,33 @@ export default function Chat() {
   const [isMedicalConsultationLoading, setIsMedicalConsultationLoading] = useState(false);
   const [thinkingLabelIndex, setThinkingLabelIndex] = useState(0);
   const [translatingMessageId, setTranslatingMessageId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchRegionHelplines().then((data) => {
+      if (active && data) setRegionData(data);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Toast hook for notifications
+  const { toast } = useToast();
+
+  const handleRequestPreciseLocation = useCallback(async () => {
+    setIsUpdatingLocation(true);
+    try {
+      const updated = await requestPreciseRegionHelplines();
+      setRegionData(updated);
+      toast({
+        title: "Region helplines updated",
+        description: `Showing live helplines & nearby doctors for ${updated.region_label}.`,
+      });
+    } finally {
+      setIsUpdatingLocation(false);
+    }
+  }, [toast]);
 
   useEffect(() => {
     if (!isMedicalConsultationLoading) {
@@ -187,8 +229,6 @@ export default function Chat() {
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   // Ref to keep track of the audio element
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  // Toast hook for error notifications
-  const { toast } = useToast();
   // Cache for pre-fetched audio
   const audioCache = useRef(new Map<string, Blob>());
   // Ref to store available voices
@@ -209,7 +249,7 @@ export default function Chat() {
     }
   };
 
-  // Persist multi-chat guest threads locally when signed out / skipped sign-up
+  // Persist multi-chat guest threads locally (including rolling memory summary) when signed out / skipped sign-up
   useEffect(() => {
     if (!isAuthLoaded || isSignedIn || !activeConversationId) return;
     if (messages.some((m) => m.isStreaming)) return;
@@ -219,10 +259,12 @@ export default function Chat() {
     upsertGuestConversation(
       activeConversationId,
       toPersistedMessages(activeConversationId, messages),
-      consultationProfile
+      consultationProfile,
+      undefined,
+      memorySummary
     );
     setConversations(listGuestConversations(searchQuery));
-  }, [isAuthLoaded, isSignedIn, activeConversationId, messages, consultationProfile, searchQuery]);
+  }, [isAuthLoaded, isSignedIn, activeConversationId, messages, consultationProfile, memorySummary, searchQuery]);
 
   const refreshConversations = useCallback(
     async (query?: string) => {
@@ -260,6 +302,7 @@ export default function Chat() {
       setActiveConversationId(null);
       setMessages([DEFAULT_WELCOME_MESSAGE]);
       setConsultationProfile(null);
+      setMemorySummary("");
       return;
     }
 
@@ -275,6 +318,7 @@ export default function Chat() {
       if (localRecord) {
         const mapped = localRecord.messages.map(mapPersistedMessage);
         setMessages(mapped.length > 0 ? mapped : [DEFAULT_WELCOME_MESSAGE]);
+        setMemorySummary(localRecord.summary || "");
         if (localRecord.patient_profile && Object.keys(localRecord.patient_profile).length > 0) {
           setConsultationProfile(localRecord.patient_profile);
         } else {
@@ -293,6 +337,7 @@ export default function Chat() {
         if (cancelled) return;
         const mapped = record.messages.map(mapPersistedMessage);
         setMessages(mapped.length > 0 ? mapped : [DEFAULT_WELCOME_MESSAGE]);
+        setMemorySummary(record.summary || "");
         if (record.patient_profile && Object.keys(record.patient_profile).length > 0) {
           setConsultationProfile(record.patient_profile);
         } else {
@@ -345,6 +390,7 @@ export default function Chat() {
     setActiveConversationId(null);
     setMessages([DEFAULT_WELCOME_MESSAGE]);
     setConsultationProfile(null);
+    setMemorySummary("");
     if (routeConversationId) {
       navigate("/chat");
     }
@@ -410,6 +456,7 @@ export default function Chat() {
         setActiveConversationId(null);
         setMessages([DEFAULT_WELCOME_MESSAGE]);
         setConsultationProfile(null);
+        setMemorySummary("");
         navigate("/chat", { replace: true });
       }
       return;
@@ -421,6 +468,7 @@ export default function Chat() {
         setActiveConversationId(null);
         setMessages([DEFAULT_WELCOME_MESSAGE]);
         setConsultationProfile(null);
+        setMemorySummary("");
         navigate("/chat", { replace: true });
       }
     } catch {
@@ -684,6 +732,12 @@ export default function Chat() {
             if (evt.conversation_id) {
               syncConversationFromResponse(evt.conversation_id, evt.title);
             }
+            if (typeof evt.memory_summary === "string" && evt.memory_summary.trim()) {
+              setMemorySummary(evt.memory_summary);
+            }
+            if (evt.patient_profile && typeof evt.patient_profile === "object") {
+              setConsultationProfile((prev) => ({ ...(prev || {}), ...evt.patient_profile }));
+            }
             setMessages(prev =>
               prev.map(msg =>
                 msg.id === streamingMsgId
@@ -739,7 +793,7 @@ export default function Chat() {
       content: value,
     };
 
-    const historyPayload = messages.slice(-20).map((m) => ({
+    const historyPayload = messages.slice(-28).map((m) => ({
       role: m.role,
       content: m.content,
     }));
@@ -765,6 +819,8 @@ export default function Chat() {
           ...(isSignedIn && effectiveConvId ? { conversation_id: effectiveConvId } : {}),
           chat_history: historyPayload,
           patient_profile: getEffectivePatientProfile(),
+          memory_summary: memorySummary || undefined,
+          region_context: regionData,
           language: 'en',
           translate_to: 'en',
           source_language: 'en',
@@ -790,6 +846,12 @@ export default function Chat() {
 
         if (data.conversation_id) {
           syncConversationFromResponse(data.conversation_id, data.title);
+        }
+        if (typeof data.memory_summary === "string" && data.memory_summary.trim()) {
+          setMemorySummary(data.memory_summary);
+        }
+        if (data.patient_profile && typeof data.patient_profile === "object") {
+          setConsultationProfile((prev) => ({ ...(prev || {}), ...data.patient_profile }));
         }
 
         const aiResponse: Message = {
@@ -846,6 +908,99 @@ export default function Chat() {
     }
   };
 
+  const handleInlineStripUpload = async (
+    imageDataUrl: string,
+    mimeType: string,
+    caption: string
+  ) => {
+    if (isLoading) return;
+
+    let effectiveConvId = activeConversationId;
+    if (!isSignedIn && !effectiveConvId) {
+      effectiveConvId = generateLocalId();
+      justCreatedConvIdRef.current = effectiveConvId;
+      setActiveConversationId(effectiveConvId);
+      navigate(`/chat/${effectiveConvId}`, { replace: true });
+    }
+
+    const userMsg: Message = {
+      id: Date.now().toString(),
+      role: "user",
+      content: caption || "Scanned a medicine strip photo",
+      attachedImageUrl: imageDataUrl,
+    };
+
+    setMessages((prev) => [...prev, userMsg]);
+    setIsLoading(true);
+
+    try {
+      const profile = getEffectivePatientProfile();
+      const token = isSignedIn ? await getToken() : null;
+      const response = await fetch("/api/scan-medicine", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          image_base64: imageDataUrl,
+          mime_type: mimeType,
+          query: caption || "",
+          allergies: profile?.allergies || "",
+          chronic_diseases: profile?.chronic_diseases || "",
+          user_id: effectiveConvId || sessionId,
+          ...(isSignedIn && effectiveConvId ? { conversation_id: effectiveConvId } : {}),
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || "Could not evaluate this medicine strip.");
+      }
+
+      const scanResult = data as MedicineScanResult;
+      const brand = scanResult.scanned.brand_name || "Scanned Medicine";
+      const salts = scanResult.scanned.compositions.join(" + ");
+      const cheapest = scanResult.equivalents[0];
+      const summaryLine = cheapest
+        ? `Evaluated ${brand} (${salts || "active salt"}). Cheaper same-salt alternative: ${cheapest.name} at ₹${cheapest.price}${cheapest.savings_rs > 0 ? ` (saves ₹${cheapest.savings_rs})` : ""}.`
+        : `Evaluated ${brand} (${salts || "active salt"}).`;
+
+      // Record scanned strip in thread memory summary so Dr. Vaani never forgets it
+      setMemorySummary((prev) => {
+        const note = `Scanned strip: ${brand} (${salts || "unknown salt"})${scanResult.scanned.therapeutic_use ? ` — ${scanResult.scanned.therapeutic_use}` : ""}.`;
+        return prev ? `${prev}\n${note}`.slice(-1500) : note;
+      });
+
+      const scanAssistantMsg: Message = {
+        id: (Date.now() + 1).toString(),
+        role: "assistant",
+        content: summaryLine,
+        currentLanguage: "en",
+        medicines: [brand, ...scanResult.equivalents.map((e) => e.name)].filter(Boolean),
+        scanResult,
+      };
+
+      setMessages((prev) => [...prev, scanAssistantMsg]);
+    } catch (err: unknown) {
+      const errText =
+        err instanceof Error
+          ? err.message
+          : "Could not read this strip photo clearly. Try taking a well-lit, close photo of the medicine name and salt composition.";
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: (Date.now() + 1).toString(),
+          role: "assistant",
+          content: errText,
+          currentLanguage: "en",
+        },
+      ]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleFormSubmit = async (messageId: string, originalSymptom: string, formData: PatientDetailsData) => {
     if (isLoading) return;
 
@@ -869,7 +1024,7 @@ export default function Chat() {
     setIsLoading(true);
     setIsMedicalConsultationLoading(true);
 
-    const historyPayload = messages.slice(-20).map((m) => ({
+    const historyPayload = messages.slice(-28).map((m) => ({
       role: m.role,
       content: m.content,
     }));
@@ -892,6 +1047,8 @@ export default function Chat() {
           ...(isSignedIn && isUuid(messageId) ? { form_message_id: messageId } : {}),
           chat_history: historyPayload,
           patient_profile: formData,
+          memory_summary: memorySummary || undefined,
+          region_context: regionData,
           structured: true,
           stream: true,
           form_data: formData,
@@ -918,6 +1075,9 @@ export default function Chat() {
 
         if (data.conversation_id) {
           syncConversationFromResponse(data.conversation_id, data.title);
+        }
+        if (typeof data.memory_summary === "string" && data.memory_summary.trim()) {
+          setMemorySummary(data.memory_summary);
         }
 
         const aiResponse: Message = {
@@ -1203,6 +1363,15 @@ export default function Chat() {
               >
                 <Camera className="h-5 w-5" />
               </button>
+              <a
+                href={buildNearbyDoctorUrl(regionData)}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Consult a real doctor nearby"
+                className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors active:scale-95"
+              >
+                <Stethoscope className="h-5 w-5" />
+              </a>
               <button
                 type="button"
                 onClick={handleNewChat}
@@ -1273,6 +1442,16 @@ export default function Chat() {
               <Camera className="h-3.5 w-3.5" />
               <span>Scan Strip</span>
             </button>
+
+            <a
+              href={buildNearbyDoctorUrl(regionData)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-200 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Stethoscope className="h-3.5 w-3.5" />
+              <span>Consult a Real Doctor Nearby</span>
+            </a>
           </div>
 
           <div className="flex items-center gap-2">
@@ -1362,13 +1541,21 @@ export default function Chat() {
                           <span>{message.statusLabel}</span>
                         </div>
                       )}
-                      {getDisplayContent(message) && (
+                      {message.scanResult ? (
+                        <MedicineScanCard
+                          result={message.scanResult}
+                          regionData={regionData}
+                          compact
+                        />
+                      ) : getDisplayContent(message) ? (
                         <HighlightedMedicalText
                           text={cleanResponseContent(getDisplayContent(message))}
                           medicines={message.medicines}
                           isStreaming={message.isStreaming}
+                          regionData={regionData}
+                          symptomContext={message.consultationSymptom}
                         />
-                      )}
+                      ) : null}
                       {message.formRequest && (
                         <PatientDetailsForm
                           initialValues={message.formRequest.extractedVariables}
@@ -1397,6 +1584,9 @@ export default function Chat() {
                           originalSymptom={message.consultationSymptom}
                           patientDetails={message.consultationDetails}
                           medicines={message.medicines}
+                          regionData={regionData}
+                          isUpdatingLocation={isUpdatingLocation}
+                          onRequestPreciseLocation={handleRequestPreciseLocation}
                         />
                       )}
                       {/* Speaker and translation buttons for AI responses */}
@@ -1462,26 +1652,35 @@ export default function Chat() {
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2 min-w-0">
-                      <p className="text-sm sm:text-[15px] leading-relaxed break-words min-w-0">{message.content}</p>
-                      {/* Speaker button for user messages */}
-                      <button
-                        type="button"
-                        onClick={() => handleTextToSpeech(message.id, message.content)}
-                        aria-label={speakingMessageId === message.id ? "Stop speaking" : "Listen to message"}
-                        className={cn(
-                          "min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full flex-shrink-0 transition-colors active:scale-95",
-                          speakingMessageId === message.id
-                            ? "bg-red-500/80 text-white hover:bg-red-500"
-                            : "bg-blue-500/40 text-white hover:bg-blue-500/60"
-                        )}
-                      >
-                        {speakingMessageId === message.id ? (
-                          <VolumeX className="h-4 w-4" />
-                        ) : (
-                          <Volume2 className="h-4 w-4" />
-                        )}
-                      </button>
+                    <div className="space-y-2 min-w-0">
+                      {message.attachedImageUrl && (
+                        <img
+                          src={message.attachedImageUrl}
+                          alt="Uploaded medicine strip"
+                          className="max-h-48 w-auto rounded-xl border border-blue-400/50 object-contain bg-black/10"
+                        />
+                      )}
+                      <div className="flex items-center gap-2 min-w-0">
+                        <p className="text-sm sm:text-[15px] leading-relaxed break-words min-w-0">{message.content}</p>
+                        {/* Speaker button for user messages */}
+                        <button
+                          type="button"
+                          onClick={() => handleTextToSpeech(message.id, message.content)}
+                          aria-label={speakingMessageId === message.id ? "Stop speaking" : "Listen to message"}
+                          className={cn(
+                            "min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full flex-shrink-0 transition-colors active:scale-95",
+                            speakingMessageId === message.id
+                              ? "bg-red-500/80 text-white hover:bg-red-500"
+                              : "bg-blue-500/40 text-white hover:bg-blue-500/60"
+                          )}
+                        >
+                          {speakingMessageId === message.id ? (
+                            <VolumeX className="h-4 w-4" />
+                          ) : (
+                            <Volume2 className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1515,7 +1714,12 @@ export default function Chat() {
         </div>
         
         <div className="flex-shrink-0 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
-          <AIInput onSubmit={(val) => handleSubmit(val)} placeholder="Describe your symptoms..." />
+          <AIInput
+            enableImageAttach
+            onSubmit={(val) => handleSubmit(val)}
+            onSubmitImage={handleInlineStripUpload}
+            placeholder="Describe symptoms or attach a medicine strip photo..."
+          />
         </div>
       </div>
 
@@ -1533,8 +1737,19 @@ export default function Chat() {
         open={showScannerModal}
         allergies={getEffectivePatientProfile()?.allergies || ""}
         chronicDiseases={getEffectivePatientProfile()?.chronic_diseases || ""}
+        userId={activeConversationId || sessionId}
+        conversationId={isSignedIn ? activeConversationId : null}
+        regionData={regionData}
         onClose={() => setShowScannerModal(false)}
-        onInsertIntoChat={(summaryText, medNames) => {
+        onInsertIntoChat={(summaryText, medNames, scanResult) => {
+          if (scanResult) {
+            const brand = scanResult.scanned.brand_name || "Scanned Medicine";
+            const salts = scanResult.scanned.compositions.join(" + ");
+            setMemorySummary((prev) => {
+              const note = `Scanned strip: ${brand} (${salts || "unknown salt"})${scanResult.scanned.therapeutic_use ? ` — ${scanResult.scanned.therapeutic_use}` : ""}.`;
+              return prev ? `${prev}\n${note}`.slice(-1500) : note;
+            });
+          }
           handleSubmit(summaryText, medNames);
         }}
       />

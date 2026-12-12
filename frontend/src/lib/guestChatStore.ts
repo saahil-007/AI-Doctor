@@ -150,7 +150,8 @@ export function upsertGuestConversation(
   id: string,
   messages: PersistedMessage[],
   patientProfile?: Partial<PatientDetailsData> | null,
-  titleOverride?: string
+  titleOverride?: string,
+  summaryOverride?: string
 ): ConversationSummary {
   const threads = readAllThreads();
   const now = new Date().toISOString();
@@ -177,7 +178,10 @@ export function upsertGuestConversation(
       patientProfile !== undefined
         ? patientProfile || {}
         : existing?.patient_profile || {},
-    summary: existing?.summary || "",
+    summary:
+      summaryOverride !== undefined && summaryOverride.trim()
+        ? summaryOverride.trim()
+        : existing?.summary || "",
     created_at: existing?.created_at || now,
     updated_at: now,
     messages,
@@ -199,6 +203,7 @@ export function updateGuestConversation(
     title?: string;
     is_pinned?: boolean;
     patient_profile?: Partial<PatientDetailsData>;
+    summary?: string;
   }
 ): ConversationSummary | null {
   const threads = readAllThreads();
@@ -220,6 +225,7 @@ export function updateGuestConversation(
           },
         }
       : {}),
+    ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
     updated_at: new Date().toISOString(),
   };
 

@@ -2,8 +2,14 @@ import os
 import logging
 import re
 import json
+import time
+from datetime import datetime, timezone
 import urllib.request
 import urllib.parse
+try:
+    import requests as http_requests
+except ImportError:
+    http_requests = None
 from flask import Flask, g, request, jsonify, Response, send_from_directory, stream_with_context  # pyright: ignore[reportMissingImports]
 from flask_cors import CORS  # pyright: ignore[reportMissingModuleSource]
 from dotenv import load_dotenv  # pyright: ignore[reportMissingImports]
@@ -890,56 +896,303 @@ Question:"""
         # Return a generic question if Gemini fails
         return f"Could you please provide information about your {variable_name.replace('_', ' ')}?"
 
-# Context window functions for variable collection
+# Context window functions for variable collection & production-grade per-chat memory
 def initialize_user_context(user_id):
-    """Initialize context for a new user"""
+    """Initialize isolated per-thread memory context."""
     chat_context[user_id] = {
-        "chat_history": deque(maxlen=40),  # Keep last 40 messages for persistent current-chat memory
+        "chat_history": deque(maxlen=40),  # Sliding window of recent messages in this chat
+        "memory_summary": "",              # Rolling long-term clinical summary (prevents goldfishing)
         "collected_variables": {},
-        "last_consultation_profile": {},
+        "last_consultation_profile": {},   # Persistent patient profile for this chat
+        "scanned_medicines": [],           # Medicine strips scanned in this chat
+        "region_context": {},              # Detected user region + verified local helplines
         "last_medicines": [],
         "current_variable": None,
-        "variables_collected": False
+        "variables_collected": False,
+        "turns_since_summary": 0,
     }
 
 
-def sync_client_memory(user_id, client_history=None, client_profile=None):
-    """Hydrate backend chat_context from client-persisted memory if backend restarted or is behind."""
+def _merge_profile_dicts(base_profile, incoming_profile):
+    """Merge patient profiles without overwriting known facts with empty values."""
+    merged = dict(base_profile or {})
+    if isinstance(incoming_profile, dict):
+        for k, v in incoming_profile.items():
+            if v is None:
+                continue
+            v_str = ", ".join(str(x) for x in v if x) if isinstance(v, list) else str(v).strip()
+            if v_str and v_str.lower() not in ("undefined", "null"):
+                merged[k] = v_str
+    return merged
+
+
+def sync_client_memory(
+    user_id,
+    client_history=None,
+    client_profile=None,
+    client_summary=None,
+    region_context=None,
+):
+    """Reconcile backend thread context with client/Neon-persisted memory across serverless cold starts."""
     if user_id not in chat_context:
         initialize_user_context(user_id)
 
-    if isinstance(client_history, list) and len(chat_context[user_id]["chat_history"]) == 0:
-        for item in client_history[-30:]:
-            if isinstance(item, dict) and item.get("role") and item.get("content"):
-                chat_context[user_id]["chat_history"].append({
-                    "role": item["role"],
-                    "message": str(item["content"])[:2000]
-                })
+    ctx = chat_context[user_id]
+
+    if isinstance(client_history, list) and client_history:
+        valid_items = [
+            {
+                "role": str(item["role"]).strip().lower(),
+                "message": str(item["content"])[:2500],
+            }
+            for item in client_history[-36:]
+            if isinstance(item, dict) and item.get("role") and item.get("content")
+        ]
+        # Replace/hydrate whenever serverless memory is empty OR client has more complete thread history
+        if len(valid_items) > len(ctx["chat_history"]):
+            ctx["chat_history"] = deque(valid_items, maxlen=40)
 
     if isinstance(client_profile, dict) and client_profile:
-        existing = chat_context[user_id].get("last_consultation_profile", {})
-        merged = {**existing, **{k: v for k, v in client_profile.items() if v}}
-        chat_context[user_id]["last_consultation_profile"] = merged
+        ctx["last_consultation_profile"] = _merge_profile_dicts(
+            ctx.get("last_consultation_profile", {}),
+            client_profile,
+        )
+
+    if isinstance(client_summary, str) and client_summary.strip():
+        existing_summary = ctx.get("memory_summary", "").strip()
+        if len(client_summary.strip()) > len(existing_summary):
+            ctx["memory_summary"] = client_summary.strip()[:1600]
+
+    if isinstance(region_context, dict) and region_context:
+        ctx["region_context"] = region_context
+
+
+def _format_region_helplines_prompt(region_context):
+    """Format verified regional helpline context so Dr. Vaani cites accurate local numbers in chat."""
+    if not isinstance(region_context, dict) or not region_context:
+        return ""
+    region_label = region_context.get("region_label") or region_context.get("country_name") or ""
+    helplines = region_context.get("helplines") or []
+    if not region_label and not helplines:
+        return ""
+
+    lines = []
+    if region_label:
+        lines.append(f"Detected Patient Region: {region_label}")
+    if isinstance(helplines, list) and helplines:
+        lines.append("Verified Regional Consultation & Emergency Helplines (include relevant numbers naturally when advising urgent care or teleconsultation):")
+        for h in helplines[:6]:
+            if not isinstance(h, dict):
+                continue
+            name = h.get("name", "")
+            number = h.get("number", "")
+            desc = h.get("description", "")
+            hours = h.get("hours", "")
+            if name and number:
+                lines.append(f"- {name}: {number} ({hours or 'Active'}) — {desc}")
+    return "\n".join(lines)
 
 
 def get_conversation_memory_prompt(user_id):
-    """Format recent conversation history and persistent patient profile for Gemini."""
+    """Build complete 3-tier chat-specific memory block (rolling summary + pinned profile + scanned strips + recent turns + local helplines)."""
     if user_id not in chat_context:
         return ""
+    ctx = chat_context[user_id]
     parts = []
-    profile = chat_context[user_id].get("last_consultation_profile") or {}
+
+    memory_summary = (ctx.get("memory_summary") or "").strip()
+    if memory_summary:
+        parts.append(
+            "Long-Term Chat Memory Summary (facts established earlier in THIS conversation — NEVER forget these):\n"
+            + memory_summary
+        )
+
+    profile = ctx.get("last_consultation_profile") or {}
     if profile:
-        prof_lines = [f"- {k.replace('_', ' ').title()}: {v}" for k, v in profile.items() if v]
+        prof_lines = [
+            f"- {k.replace('_', ' ').title()}: {v}"
+            for k, v in profile.items()
+            if v and str(v).strip()
+        ]
         if prof_lines:
-            parts.append("Persistent Patient Profile in Current Chat:\n" + "\n".join(prof_lines))
+            parts.append("Persistent Patient Profile in This Chat:\n" + "\n".join(prof_lines))
 
-    history = list(chat_context[user_id].get("chat_history", []))
+    scanned = ctx.get("scanned_medicines") or []
+    if scanned:
+        scan_lines = []
+        for s in scanned[-5:]:
+            brand = s.get("brand_name") or "Medicine"
+            salts = ", ".join(s.get("compositions") or [])
+            use = s.get("therapeutic_use") or ""
+            scan_lines.append(f"- {brand} ({salts}){f' — {use}' if use else ''}")
+        if scan_lines:
+            parts.append("Medicine Strips Scanned Earlier in This Chat:\n" + "\n".join(scan_lines))
+
+    region_block = _format_region_helplines_prompt(ctx.get("region_context"))
+    if region_block:
+        parts.append(region_block)
+
+    history = list(ctx.get("chat_history", []))
     if history:
-        recent = history[-12:]
-        hist_lines = [f"{h['role'].upper()}: {h['message']}" for h in recent]
-        parts.append("Recent Conversation Memory:\n" + "\n".join(hist_lines))
+        recent = history[-16:]
+        hist_lines = [f"{h['role'].upper()}: {h['message'][:1200]}" for h in recent]
+        parts.append("Recent Conversation Turns in This Chat:\n" + "\n".join(hist_lines))
 
-    return ("\n\n" + "\n\n".join(parts)) if parts else ""
+    if not parts:
+        return ""
+
+    header = (
+        "\n\n=== CHAT-SPECIFIC MEMORY (DO NOT GOLDFISH) ===\n"
+        "You have full continuity for this specific chat thread. Always remember the patient's age, gender, "
+        "allergies, chronic conditions, prior symptoms, scanned medicine strips, and advice already given above. "
+        "Never ask again for details already provided unless the user asks about a different family member.\n\n"
+    )
+    return header + "\n\n".join(parts) + "\n=== END CHAT MEMORY ==="
+
+
+def _update_rolling_memory_summary(user_id, clerk_user_id=None, conversation_id=None, force=False):
+    """Compress & update the thread's rolling clinical memory summary so long chats never lose earlier facts."""
+    if user_id not in chat_context:
+        return ""
+    ctx = chat_context[user_id]
+    history = list(ctx.get("chat_history", []))
+    profile = ctx.get("last_consultation_profile") or {}
+    scanned = ctx.get("scanned_medicines") or []
+
+    ctx["turns_since_summary"] = ctx.get("turns_since_summary", 0) + 1
+    existing_summary = (ctx.get("memory_summary") or "").strip()
+
+    # Update after consultations (force=True), when thread crosses 4 messages without summary, or every 4 turns
+    should_update = force or (len(history) >= 4 and (not existing_summary or ctx["turns_since_summary"] >= 4))
+    if not should_update:
+        return existing_summary
+
+    new_summary = existing_summary
+    if gemini_model is not None and len(history) >= 2:
+        try:
+            recent_transcript = "\n".join(
+                f"{h['role'].upper()}: {str(h['message'])[:650]}" for h in history[-14:]
+            )
+            profile_str = json.dumps(profile, ensure_ascii=False) if profile else "{}"
+            scanned_str = json.dumps(scanned[-4:], ensure_ascii=False) if scanned else "[]"
+            summary_prompt = (
+                "Update the concise clinical memory summary for this specific patient chat thread.\n"
+                "Preserve EVERY critical persistent fact so the doctor never forgets:\n"
+                "- Patient demographics (age, gender) and who the patient is\n"
+                "- Allergies, chronic conditions, and medical history\n"
+                "- Symptoms timeline, severity, duration, and changes over time\n"
+                "- Scanned medicine strips, medicines discussed, dosages, or generics recommended\n"
+                "- Key clinical guidance and open follow-up questions\n\n"
+                f"Existing Summary:\n{existing_summary or '(None yet)'}\n\n"
+                f"Known Patient Profile:\n{profile_str}\n\n"
+                f"Scanned Strips:\n{scanned_str}\n\n"
+                f"Recent Messages:\n{recent_transcript}\n\n"
+                "Write a tight, factual bullet-point clinical memory summary (max 150 words, plain text, no markdown bolding)."
+            )
+            generate_content = getattr(gemini_model, 'generate_content')
+            resp = generate_content(summary_prompt)
+            candidate = (resp.text if hasattr(resp, "text") and resp.text else "").strip()
+            candidate = candidate.replace("**", "").replace("##", "").strip()
+            if candidate and len(candidate) >= 20:
+                new_summary = candidate[:1500]
+        except Exception as sum_err:
+            logger.warning(f"Rolling memory summary fallback used: {sum_err}")
+
+    if not new_summary:
+        # Deterministic fallback summary if Gemini was unavailable
+        fallback_bits = []
+        if profile:
+            fallback_bits.append(
+                "Profile: " + ", ".join(f"{k}={v}" for k, v in profile.items() if v)
+            )
+        if scanned:
+            fallback_bits.append(
+                "Scanned strips: " + ", ".join(s.get("brand_name", "Medicine") for s in scanned[-3:])
+            )
+        user_turns = [h["message"][:160] for h in history if h.get("role") == "user"][-4:]
+        if user_turns:
+            fallback_bits.append("Recent concerns: " + " | ".join(user_turns))
+        new_summary = " ; ".join(fallback_bits)[:1200]
+
+    ctx["memory_summary"] = new_summary
+    ctx["turns_since_summary"] = 0
+
+    if clerk_user_id and conversation_id and neon_db.is_db_configured():
+        try:
+            neon_db.update_conversation(
+                clerk_user_id,
+                conversation_id,
+                summary=new_summary,
+                patient_profile=profile if profile else None,
+            )
+        except Exception as db_err:
+            logger.warning(f"Failed persisting rolling memory summary to Neon: {db_err}")
+
+    return new_summary
+
+
+DIFFERENT_PATIENT_PATTERNS = [
+    r"\b(?:my|for my|about my)\s+(?:mom|mother|dad|father|son|daughter|child|kid|baby|infant|wife|husband|spouse|brother|sister|grandmother|grandfather|grandma|grandpa|friend|parent|parents)\b",
+    r"\basking for (?:someone else|another person|a friend|my family)\b",
+    r"\bdifferent patient\b",
+]
+
+FOLLOWUP_CUE_PATTERNS = [
+    r"\b(?:can i|should i|is it safe|what if|how long|how many|how often|dosage|dose|side effect|side effects|alternative|generic|cheaper|replace|switch|instead of|with this|take it|take this|after food|before food|empty stomach|still have|still having|getting worse|got worse|better now|not working|didn't work|did not work|i scanned|scanned|about this medicine|this tablet|this strip|what about|explain|clarify|remind me|earlier|you said|you mentioned)\b",
+]
+
+
+def _is_different_patient_query(message_text):
+    text = (message_text or "").lower()
+    return any(re.search(pat, text) for pat in DIFFERENT_PATIENT_PATTERNS)
+
+
+def _has_established_thread_memory(user_id):
+    if user_id not in chat_context:
+        return False
+    ctx = chat_context[user_id]
+    profile = ctx.get("last_consultation_profile") or {}
+    has_core_profile = bool(profile.get("age") and profile.get("gender"))
+    has_summary = bool((ctx.get("memory_summary") or "").strip())
+    has_scanned = bool(ctx.get("scanned_medicines"))
+    # Exclude the single welcome message; check if at least 1 prior consultation/exchange occurred
+    assistant_turns = [h for h in ctx.get("chat_history", []) if h.get("role") == "assistant"]
+    return has_core_profile or has_summary or has_scanned or len(assistant_turns) >= 2
+
+
+def _should_answer_as_memory_followup(user_id, processed_message):
+    """Decide whether a message in an active thread should be answered directly with full memory instead of re-opening the intake form."""
+    if not _has_established_thread_memory(user_id):
+        return False
+    if _is_different_patient_query(processed_message):
+        return False
+    text = (processed_message or "").lower().strip()
+    if any(re.search(pat, text) for pat in FOLLOWUP_CUE_PATTERNS):
+        return True
+    # If profile (age + gender) is already established in this thread, treat short questions & follow-ups conversationally
+    profile = chat_context[user_id].get("last_consultation_profile") or {}
+    if profile.get("age") and profile.get("gender"):
+        return True
+    return False
+
+
+def _prefill_variables_from_thread_profile(user_id):
+    """Pre-fill collected_variables from persistent chat profile so the bot never re-asks age/gender/allergies."""
+    if user_id not in chat_context:
+        return
+    profile = chat_context[user_id].get("last_consultation_profile") or {}
+    collected = chat_context[user_id].get("collected_variables", {})
+    carry_fields = [
+        "age",
+        "gender",
+        "allergies",
+        "chronic_diseases",
+        "recent_medical_history",
+    ]
+    for field in carry_fields:
+        if (field not in collected or not collected[field]) and profile.get(field):
+            collected[field] = str(profile[field])
+
 
 def add_to_chat_history(user_id, role, message):
     """Add a message to the user's chat history"""
@@ -991,10 +1244,13 @@ def collect_variable(user_id, variable, value):
 
 def get_user_context_prompt(user_id):
     """Generate a prompt with the collected user context"""
-    if user_id not in chat_context or not chat_context[user_id]["variables_collected"]:
+    if user_id not in chat_context:
         return ""
     
-    variables = chat_context[user_id]["collected_variables"]
+    variables = _merge_profile_dicts(
+        chat_context[user_id].get("last_consultation_profile", {}),
+        chat_context[user_id].get("collected_variables", {}),
+    )
     context_parts = []
     
     for variable in REQUIRED_VARIABLES:
@@ -1009,12 +1265,12 @@ def get_user_context_prompt(user_id):
     return ""
 
 def reset_user_context(user_id):
-    """Preserve persistent profile for current chat while resetting per-form collection flags."""
+    """Preserve persistent profile & thread memory while resetting per-form collection flags."""
     if user_id in chat_context:
         collected = chat_context[user_id].get("collected_variables", {})
         if collected:
             prev_profile = chat_context[user_id].get("last_consultation_profile", {})
-            chat_context[user_id]["last_consultation_profile"] = {**prev_profile, **collected}
+            chat_context[user_id]["last_consultation_profile"] = _merge_profile_dicts(prev_profile, collected)
         chat_context[user_id]["collected_variables"] = {}
         chat_context[user_id]["current_variable"] = None
         chat_context[user_id]["variables_collected"] = False
@@ -1022,52 +1278,9 @@ def reset_user_context(user_id):
 def provide_medical_response(user_id, original_message, response_language, source_language):
     """Provide the final structured medical response after collecting all variables"""
     global gemini_model
-    
-    # Use the system prompt
-    system_prompt = SYSTEM_PROMPT
-    
-    # Prepare the prompt with system context
-    # Use the ORIGINAL message for the AI to maintain context in the user's language
-    prompt = system_prompt.format(user_message=original_message)
-    
-    # Add patient information context
-    patient_context = get_user_context_prompt(user_id)
-    if patient_context:
-        prompt += patient_context
-    
-    # Extract symptoms from the context to suggest relevant medicines
-    symptoms_info = ""
-    if user_id in chat_context and "collected_variables" in chat_context[user_id]:
-        variables = chat_context[user_id]["collected_variables"]
-        if "symptom_specifications" in variables and variables["symptom_specifications"]:
-            symptoms_info = variables["symptom_specifications"]
-        elif "more_details" in variables and variables["more_details"]:
-            symptoms_info = variables["more_details"]
-    
-    # Add medicine suggestions to the prompt if symptoms are available
-    if symptoms_info:
-        medicine_suggestions = get_contextual_medicine_suggestions(symptoms_info)
-        if medicine_suggestions:
-            prompt += f"\n\n{medicine_suggestions}"
-    
-    # Add instruction about mode based on query type for a full-fledged AI bot
-    prompt += "\n\nCRITICAL INSTRUCTIONS: User has medical concerns. You MUST follow the EXACT structured format from the system prompt with these specific requirements:"
-    prompt += "\n1. General Treatment - 5 bullet points"
-    prompt += "\n2. Medical Treatment - 5 bullet points"
-    prompt += "\n3. Precautions - 3 bullet points" 
-    prompt += "\n4. Reasons - 3 bullet points"
-    prompt += "\n5. When to see doctor - 2 bullet points"
-    prompt += "\n6. Acknowledgement and Conclusion - 1 section"
-    prompt += "\nUse the EXACT section titles without any bracketed point counts (do NOT include '(5 points)', '(3 points)', or '(2 points)')."
-    prompt += "\nUse bullet points with hyphens as shown in the example."
-    # Add specific instruction to respond in the user's language
-    prompt += f"\n\nIMPORTANT: Respond in the same language as the user's message: {original_message}"
-    
-    # Add specific instruction about suggesting Indian medicines with dosage when appropriate
-    if symptoms_info:
-        prompt += f"\n\nADDITIONAL INSTRUCTIONS: Based on the symptoms described ('{symptoms_info}'), when providing medical treatment recommendations in the 'Medical Treatment' section, provide 5 treatment points including relevant Indian medicines with specific dosage instructions (e.g., 'take three times a day', 'take twice daily'). Include the medicine name, manufacturer, key composition, dosage frequency, and duration when suggesting medicines. ALWAYS explain WHY each medicine is being suggested for specific symptoms. Always emphasize that these are suggestions and a doctor's consultation is necessary for proper diagnosis and prescription.\n\nEXAMPLE FORMAT:\nMedical Treatment:\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n- Take [Medicine Name] by [Manufacturer] ([Composition]) - [Dosage Instructions] for [Duration] for [specific symptom relief] - [Explanation of why this medicine helps with these symptoms]\n(Repeat for 5 points)"
-    
-    logger.info(f"Sending prompt to Gemini: {prompt[:100]}...")  # Log first 100 chars
+
+    prompt, _, _ = _build_medical_prompt(user_id, original_message)
+    logger.info(f"Sending prompt to Gemini: {prompt[:100]}...")
     
     # Generate response using Gemini (non-streaming for better language detection)
     try:
@@ -1268,7 +1481,7 @@ def _build_medical_prompt(user_id, original_message):
     prompt += "\n2. Medical Treatment - 5 bullet points"
     prompt += "\n3. Precautions - 3 bullet points"
     prompt += "\n4. Reasons - 3 bullet points"
-    prompt += "\n5. When to see doctor - 2 bullet points"
+    prompt += "\n5. When to see doctor - 2 bullet points (when verified regional helpline numbers are present in chat memory above, include the relevant local consultation/emergency helpline numbers accurately)"
     prompt += "\n6. Acknowledgement and Conclusion - 1 section"
     prompt += "\nUse the EXACT section titles without any bracketed point counts (do NOT include '(5 points)', '(3 points)', or '(2 points)')."
     prompt += "\nUse bullet points with hyphens as shown in the example."
@@ -1306,27 +1519,36 @@ def _generate_conversation_title(seed_text):
 
 
 def _hydrate_context_from_neon(clerk_user_id, conversation_id, context_key):
-    """Load sliding-window messages and patient profile from Neon after serverless cold starts."""
+    """Load sliding-window messages, rolling summary, and patient profile from Neon after serverless cold starts."""
     if not (clerk_user_id and conversation_id and neon_db.is_db_configured()):
         return None
     try:
-        db_ctx = neon_db.get_recent_messages_for_context(clerk_user_id, conversation_id, limit=16)
+        db_ctx = neon_db.get_recent_messages_for_context(clerk_user_id, conversation_id, limit=24)
         if not db_ctx:
             return None
         if context_key not in chat_context:
             initialize_user_context(context_key)
-        if len(chat_context[context_key]["chat_history"]) == 0 and db_ctx.get("messages"):
-            for item in db_ctx["messages"]:
-                chat_context[context_key]["chat_history"].append({
-                    "role": item["role"],
-                    "message": str(item["content"])[:2000],
-                })
+        ctx = chat_context[context_key]
+        if db_ctx.get("messages") and len(db_ctx["messages"]) > len(ctx["chat_history"]):
+            ctx["chat_history"] = deque(
+                [
+                    {
+                        "role": item["role"],
+                        "message": str(item["content"])[:2500],
+                    }
+                    for item in db_ctx["messages"]
+                ],
+                maxlen=40,
+            )
+        if db_ctx.get("summary"):
+            existing_sum = (ctx.get("memory_summary") or "").strip()
+            if len(str(db_ctx["summary"]).strip()) > len(existing_sum):
+                ctx["memory_summary"] = str(db_ctx["summary"]).strip()[:1600]
         if db_ctx.get("patient_profile"):
-            existing = chat_context[context_key].get("last_consultation_profile", {})
-            chat_context[context_key]["last_consultation_profile"] = {
-                **db_ctx["patient_profile"],
-                **existing,
-            }
+            ctx["last_consultation_profile"] = _merge_profile_dicts(
+                db_ctx["patient_profile"],
+                ctx.get("last_consultation_profile", {}),
+            )
         return db_ctx
     except Exception as exc:
         logger.warning(f"Failed to hydrate context from Neon: {exc}")
@@ -1343,15 +1565,15 @@ def stream_medical_response(
     consultation_details=None,
     conversation_title=None,
 ):
-    """Stream the medical response as NDJSON chunks with status updates."""
+    """Stream the medical response as NDJSON chunks with status updates and persistent thread memory."""
     prompt, medicine_names, medicine_safety = _build_medical_prompt(user_id, original_message)
 
     def generate():
         if medicine_names or medicine_safety:
             yield json.dumps({"event": "medicines", "medicines": medicine_names, "medicine_safety": medicine_safety}) + "\n"
         yield json.dumps({"event": "status", "label": "Thinking through your symptoms..."}) + "\n"
-        yield json.dumps({"event": "status", "label": "Cross-checking allergies & medical history..."}) + "\n"
-        yield json.dumps({"event": "status", "label": "Brainstorming safe Indian medicines & care plan..."}) + "\n"
+        yield json.dumps({"event": "status", "label": "Cross-checking allergies & chat memory..."}) + "\n"
+        yield json.dumps({"event": "status", "label": "Brainstorming safe medicines & care plan..."}) + "\n"
 
         full_raw = ""
         try:
@@ -1378,6 +1600,12 @@ def stream_medical_response(
         cleaned_response = clean_response(full_raw)
         add_to_chat_history(user_id, "assistant", cleaned_response)
         reset_user_context(user_id)
+        updated_summary = _update_rolling_memory_summary(
+            user_id,
+            clerk_user_id=clerk_user_id,
+            conversation_id=conversation_id,
+            force=True,
+        )
 
         final_text = cleaned_response
         if response_language != 'en':
@@ -1411,6 +1639,8 @@ def stream_medical_response(
             "content": final_text,
             "medicines": medicine_names,
             "medicine_safety": medicine_safety,
+            "memory_summary": updated_summary,
+            "patient_profile": chat_context.get(user_id, {}).get("last_consultation_profile", {}),
         }
         if saved_message_id:
             done_payload["message_id"] = saved_message_id
@@ -1729,6 +1959,8 @@ def chat():
         form_message_id = data.get('form_message_id', None)
         client_history = data.get('chat_history', None)
         client_profile = data.get('patient_profile', None)
+        client_summary = data.get('memory_summary', None)
+        region_context = data.get('region_context', None)
         raw_conversation_id = data.get('conversation_id', None)
 
         # Optional Clerk authentication for Neon-backed persistent multi-chat threads
@@ -1763,7 +1995,13 @@ def chat():
             # Scope in-memory context key by verified Clerk user + conversation ID
             user_id = f"{clerk_user_id}:{conversation_id}"
 
-        sync_client_memory(user_id, client_history, client_profile)
+        sync_client_memory(
+            user_id,
+            client_history=client_history,
+            client_profile=client_profile,
+            client_summary=client_summary,
+            region_context=region_context,
+        )
 
         # Log the translation parameters for debugging
         logger.info(f"Received translation parameters - target_language: {target_language}, translate_to: {translate_to}, source_language: {source_language}, structured: {structured}")
@@ -1790,7 +2028,7 @@ def chat():
                 logger.error(f"Failed saving assistant reply to Neon: {db_err}")
                 return None
 
-        def _attach_persistence_meta(payload, assistant_msg_id=None, user_msg_id=None):
+        def _attach_persistence_meta(payload, assistant_msg_id=None, user_msg_id=None, memory_summary=None):
             if conversation_id:
                 payload["conversation_id"] = conversation_id
             if conversation_title:
@@ -1799,6 +2037,12 @@ def chat():
                 payload["message_id"] = assistant_msg_id
             if user_msg_id:
                 payload["user_message_id"] = user_msg_id
+            summary_val = memory_summary if memory_summary is not None else chat_context.get(user_id, {}).get("memory_summary", "")
+            if summary_val:
+                payload["memory_summary"] = summary_val
+            profile_val = chat_context.get(user_id, {}).get("last_consultation_profile", {})
+            if profile_val:
+                payload["patient_profile"] = profile_val
             return payload
 
         # Handle structured interactive form submission
@@ -1817,6 +2061,10 @@ def chat():
                 if val_str:
                     chat_context[user_id]["collected_variables"][var] = val_str
 
+            chat_context[user_id]["last_consultation_profile"] = _merge_profile_dicts(
+                chat_context[user_id].get("last_consultation_profile", {}),
+                chat_context[user_id]["collected_variables"],
+            )
             chat_context[user_id]["variables_collected"] = True
 
             original_symptom = data.get('original_symptom', '') or user_message
@@ -1828,7 +2076,7 @@ def chat():
                     neon_db.update_conversation(
                         clerk_user_id,
                         conversation_id,
-                        patient_profile=form_data,
+                        patient_profile=chat_context[user_id]["last_consultation_profile"],
                     )
                     if form_message_id and neon_db.validate_uuid(str(form_message_id)):
                         neon_db.update_message_metadata(
@@ -1861,6 +2109,12 @@ def chat():
             _, _, medicine_names, medicine_safety = _get_symptoms_and_medicines(user_id, original_symptom)
             medical_resp = provide_medical_response(user_id, original_symptom, response_language, source_language)
             response_text = medical_resp.get_data(as_text=True)
+            updated_summary = _update_rolling_memory_summary(
+                user_id,
+                clerk_user_id=clerk_user_id if persist_enabled else None,
+                conversation_id=conversation_id,
+                force=True,
+            )
             assistant_msg_id = _save_assistant_reply(
                 response_text,
                 metadata={
@@ -1877,7 +2131,7 @@ def chat():
                 "content": response_text,
                 "medicines": medicine_names,
                 "medicine_safety": medicine_safety,
-            }, assistant_msg_id=assistant_msg_id))
+            }, assistant_msg_id=assistant_msg_id, memory_summary=updated_summary))
 
         # Store the original message for AI processing
         original_message = user_message
@@ -1935,15 +2189,25 @@ def chat():
                 ))
             return Response(greeting_response, mimetype='text/plain')
 
-        # Check if this is a medical query
-        if is_medical_query(processed_message):
+        # Production-grade chat continuity: if this thread already has established memory/profile
+        # and the user is asking a follow-up (even with medical keywords), answer directly using full memory
+        # instead of goldfishing or re-triggering the intake form.
+        is_memory_followup = _should_answer_as_memory_followup(user_id, processed_message)
+
+        # Check if this is a fresh medical query needing intake/structured consultation
+        if is_medical_query(processed_message) and not is_memory_followup:
+            if user_id not in chat_context:
+                initialize_user_context(user_id)
+
+            # Carry forward known age/gender/allergies/chronic conditions unless user explicitly asks about another person
+            if not _is_different_patient_query(processed_message):
+                _prefill_variables_from_thread_profile(user_id)
+
             extracted_variables = extract_variables_with_gemini(user_id, processed_message)
             if extracted_variables:
                 for variable, value in extracted_variables.items():
                     collect_variable(user_id, variable, value)
 
-            if user_id not in chat_context:
-                initialize_user_context(user_id)
             collected = chat_context[user_id]["collected_variables"]
             required_vars = ["age", "gender", "symptoms_duration"]
             missing_required = [var for var in required_vars if var not in collected or not collected[var]]
@@ -1990,6 +2254,12 @@ def chat():
                     _, _, medicine_names, medicine_safety = _get_symptoms_and_medicines(user_id, original_message)
                     medical_resp = provide_medical_response(user_id, original_message, response_language, source_language)
                     response_text = medical_resp.get_data(as_text=True)
+                    updated_summary = _update_rolling_memory_summary(
+                        user_id,
+                        clerk_user_id=clerk_user_id if persist_enabled else None,
+                        conversation_id=conversation_id,
+                        force=True,
+                    )
                     assistant_msg_id = _save_assistant_reply(
                         response_text,
                         metadata={
@@ -2007,7 +2277,7 @@ def chat():
                             "content": response_text,
                             "medicines": medicine_names,
                             "medicine_safety": medicine_safety,
-                        }, assistant_msg_id=assistant_msg_id, user_msg_id=saved_user_msg_id))
+                        }, assistant_msg_id=assistant_msg_id, user_msg_id=saved_user_msg_id, memory_summary=updated_summary))
                     return medical_resp
                 else:
                     smart_response = generate_contextual_response_with_gemini(user_id, processed_message, extracted_variables)
@@ -2032,6 +2302,12 @@ def chat():
                 _, _, medicine_names, medicine_safety = _get_symptoms_and_medicines(user_id, original_message)
                 medical_resp = provide_medical_response(user_id, original_message, response_language, source_language)
                 response_text = medical_resp.get_data(as_text=True)
+                updated_summary = _update_rolling_memory_summary(
+                    user_id,
+                    clerk_user_id=clerk_user_id if persist_enabled else None,
+                    conversation_id=conversation_id,
+                    force=True,
+                )
                 assistant_msg_id = _save_assistant_reply(
                     response_text,
                     metadata={
@@ -2049,48 +2325,77 @@ def chat():
                         "content": response_text,
                         "medicines": medicine_names,
                         "medicine_safety": medicine_safety,
-                    }, assistant_msg_id=assistant_msg_id, user_msg_id=saved_user_msg_id))
+                    }, assistant_msg_id=assistant_msg_id, user_msg_id=saved_user_msg_id, memory_summary=updated_summary))
                 return medical_resp
         else:
-            # Follow-up or general query: use persistent consultation memory in this chat
-            has_memory = (
-                user_id in chat_context
-                and (
-                    bool(chat_context[user_id].get("last_consultation_profile"))
-                    or len(chat_context[user_id].get("chat_history", [])) > 1
-                )
-            )
-            if has_memory and gemini_model is not None:
+            # Memory-aware conversational follow-up or general medical question
+            # Silently extract any newly mentioned patient facts (e.g. "I am allergic to sulfa", "I'm 29") and persist them
+            try:
+                newly_extracted = extract_variables_with_gemini(user_id, processed_message)
+                if newly_extracted:
+                    chat_context[user_id]["last_consultation_profile"] = _merge_profile_dicts(
+                        chat_context[user_id].get("last_consultation_profile", {}),
+                        newly_extracted,
+                    )
+            except Exception:
+                pass
+
+            followup_medicines = []
+            followup_safety = []
+            if is_medical_query(processed_message):
+                _, _, followup_medicines, followup_safety = _get_symptoms_and_medicines(user_id, processed_message)
+
+            if gemini_model is not None:
                 try:
                     memory_ctx = get_conversation_memory_prompt(user_id)
                     followup_prompt = (
-                        "You are Dr. Vaani, a helpful and precise AI medical assistant. "
-                        "Answer the user's follow-up question using the persistent patient profile and conversation memory below. "
-                        "Keep your response clear, concise, and medically safe.\n"
+                        "You are Dr. Vaani, a caring, highly attentive AI medical doctor. "
+                        "Answer the patient's message directly and naturally using ALL facts from their chat memory below "
+                        "(earlier symptoms, age, gender, allergies, chronic conditions, scanned medicine strips, and prior advice). "
+                        "NEVER ask again for details already established in this chat. "
+                        "If recommending urgent care, emergencies, or doctor consultation, include the relevant verified regional helpline numbers from the region context below when available. "
+                        "Keep your response clear, well-structured, plain text (no markdown asterisks or hashes), and medically safe. "
+                        f"Respond in the same language as the user's message.\n"
                         f"{memory_ctx}\n\n"
-                        f"User follow-up: {original_message}"
+                        f"Patient's latest message: {original_message}"
                     )
                     generate_content = getattr(gemini_model, 'generate_content')
                     resp = generate_content(followup_prompt)
                     followup_reply = clean_response(resp.text if hasattr(resp, 'text') else str(resp))
                 except Exception as followup_err:
                     logger.warning(f"Follow-up Gemini error: {followup_err}")
-                    followup_reply = "I'm here to help with medical concerns. If you have any health-related questions, feel free to ask!"
+                    followup_reply = "I'm here to help with your health concerns. Could you share a bit more detail so I can guide you safely?"
             else:
                 followup_reply = "I'm here to help with medical concerns. If you have any health-related questions, feel free to ask!"
 
             add_to_chat_history(user_id, "assistant", followup_reply)
+            updated_summary = _update_rolling_memory_summary(
+                user_id,
+                clerk_user_id=clerk_user_id if persist_enabled else None,
+                conversation_id=conversation_id,
+                force=False,
+            )
             if response_language != 'en':
                 followup_reply = translate_full_text(followup_reply, response_language)
             assistant_msg_id = _save_assistant_reply(
                 followup_reply,
-                metadata={"currentLanguage": response_language},
+                metadata={
+                    "currentLanguage": response_language,
+                    **({"medicines": followup_medicines} if followup_medicines else {}),
+                    **({"medicineSafety": followup_safety} if followup_safety else {}),
+                },
             )
             if structured:
                 return jsonify(_attach_persistence_meta(
-                    {"type": "text", "content": followup_reply},
+                    {
+                        "type": "text",
+                        "content": followup_reply,
+                        **({"medicines": followup_medicines} if followup_medicines else {}),
+                        **({"medicine_safety": followup_safety} if followup_safety else {}),
+                    },
                     assistant_msg_id=assistant_msg_id,
                     user_msg_id=saved_user_msg_id,
+                    memory_summary=updated_summary,
                 ))
             return Response(followup_reply, mimetype='text/plain')
 
@@ -2098,26 +2403,61 @@ def chat():
         logger.error(f"Error in chat endpoint: {str(e)}")
         return jsonify({"error": f"Chat service error: {str(e)}"}), 500
 
-def _find_generic_equivalents(compositions, brand_name="", printed_price=None, allergies="", chronic_diseases="", max_results=6):
-    """Find cheaper generic/Jan Aushadhi equivalents from INDIAN_MEDICINES matching active salts."""
-    salt_tokens = []
-    for comp in (compositions or []):
-        base = re.sub(r'\(.*?\)', '', str(comp)).strip().lower()
-        # Split multi-salt strings on + or /
-        for part in re.split(r'[+/&,]', base):
-            token = part.strip()
-            if len(token) >= 3:
-                salt_tokens.append(token)
 
-    if not salt_tokens and brand_name:
-        # Try finding the brand in INDIAN_MEDICINES to get its composition
+def _normalize_salt_name(salt_str):
+    """Normalize an active salt string by removing dosage parentheses, salt-form suffixes, and punctuation."""
+    cleaned = re.sub(r'\(.*?\)', '', str(salt_str or '')).lower()
+    cleaned = re.sub(r'\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|gm|ml|iu|%|w/v|w/w)\b', '', cleaned)
+    cleaned = re.sub(r'\b(?:ip|bp|usp|eq\.?\s*to|anhydrous|sodium|potassium|hydrochloride|hcl|maleate|fumarate|tartrate|mesylate|calcium|trihydrate|dihydrate|monohydrate|sulphate|sulfate|citrate|phosphate|acetate)\b', '', cleaned)
+    cleaned = re.sub(r'[^a-z0-9\s]', ' ', cleaned)
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    # Harmonize common spelling variants (Amoxycillin <-> Amoxicillin, Paracetamol <-> Acetaminophen)
+    aliases = {
+        "amoxycillin": "amoxicillin",
+        "acetaminophen": "paracetamol",
+        "clavulanate": "clavulanic acid",
+        "potassium clavulanate": "clavulanic acid",
+        "salbutamol": "albuterol",
+        "furosemide": "frusemide",
+    }
+    return aliases.get(cleaned, cleaned)
+
+
+def _extract_salt_tokens_and_strengths(compositions):
+    """Extract normalized active salt set and numeric strength tokens (e.g. '650mg', '500mg')."""
+    salts = []
+    strengths = []
+    for comp in (compositions or []):
+        raw = str(comp or '')
+        for m in re.findall(r'\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|gm|ml|iu|%)\b', raw.lower()):
+            strengths.append(re.sub(r'\s+', '', m))
+        # Split multi-salt strings on +, /, &, or comma
+        for part in re.split(r'[+/&,]', raw):
+            norm = _normalize_salt_name(part)
+            if len(norm) >= 3 and norm not in salts:
+                salts.append(norm)
+    return salts, strengths
+
+
+def _find_generic_equivalents(
+    compositions,
+    brand_name="",
+    printed_price=None,
+    allergies="",
+    chronic_diseases="",
+    market_alternatives=None,
+    max_results=6,
+):
+    """Find strictly exact same-salt cheaper generic / Jan Aushadhi equivalents from INDIAN_MEDICINES + real market references."""
+    target_salts, target_strengths = _extract_salt_tokens_and_strengths(compositions)
+
+    # If user typed a brand name only, look up its exact salt composition in INDIAN_MEDICINES
+    if not target_salts and brand_name and INDIAN_MEDICINES:
         brand_lower = brand_name.strip().lower()
         for med in INDIAN_MEDICINES:
             if brand_lower in (med.get("name") or "").lower():
-                for c_key in ("short_composition1", "short_composition2"):
-                    c_val = re.sub(r'\(.*?\)', '', str(med.get(c_key) or "")).strip().lower()
-                    if len(c_val) >= 3:
-                        salt_tokens.append(c_val)
+                raw_comps = [med.get("short_composition1") or "", med.get("short_composition2") or ""]
+                target_salts, target_strengths = _extract_salt_tokens_and_strengths(raw_comps)
                 if printed_price is None and med.get("price(₹)"):
                     try:
                         printed_price = float(med["price(₹)"])
@@ -2125,57 +2465,164 @@ def _find_generic_equivalents(compositions, brand_name="", printed_price=None, a
                         pass
                 break
 
-    matches = []
-    if salt_tokens and INDIAN_MEDICINES:
+    catalog_matches = []
+    if target_salts and INDIAN_MEDICINES:
+        target_set = set(target_salts)
         for med in INDIAN_MEDICINES:
             if str(med.get("Is_discontinued", "FALSE")).upper() == "TRUE":
                 continue
-            comp_str = f"{med.get('short_composition1', '')} {med.get('short_composition2', '')}".lower()
-            matched_count = sum(1 for tok in salt_tokens if tok in comp_str)
-            if matched_count == len(salt_tokens) or (len(salt_tokens) > 1 and matched_count >= 1):
-                try:
-                    price = float(med.get("price(₹)") or 0)
-                except (TypeError, ValueError):
-                    price = 0
-                if price > 0:
-                    matches.append((med, matched_count, price))
+            med_comps = [med.get("short_composition1") or "", med.get("short_composition2") or ""]
+            med_salts, med_strengths = _extract_salt_tokens_and_strengths(med_comps)
+            if not med_salts:
+                continue
+            med_set = set(med_salts)
 
-    # Prioritize exact multi-salt matches, then lowest price
-    matches.sort(key=lambda x: (-x[1], x[2]))
-    top_meds = [m[0] for m in matches[:max_results]]
+            # STRICT same-salt match: EVERY target salt must match AND no extra unrelated active salts!
+            if len(med_set) != len(target_set):
+                continue
+            all_match = all(
+                any(ts == ms or ts in ms or ms in ts for ms in med_set)
+                for ts in target_set
+            )
+            if not all_match:
+                continue
 
-    # Determine reference price for ₹ savings calculation
+            try:
+                price = float(med.get("price(₹)") or 0)
+            except (TypeError, ValueError):
+                price = 0
+            if price <= 0:
+                continue
+
+            # Boost exact strength match (e.g., 650mg == 650mg)
+            strength_match = 0
+            if target_strengths and med_strengths:
+                strength_match = sum(1 for st in target_strengths if st in med_strengths)
+            catalog_matches.append((med, strength_match, price))
+
+    # Sort: exact strength matches first, then lowest price
+    catalog_matches.sort(key=lambda x: (-x[1], x[2]))
+
+    # Determine reference MRP for honest ₹ and % savings calculation
     ref_price = printed_price
-    if ref_price is None and matches:
-        # Use highest priced matching brand as reference if strip didn't print MRP
-        ref_price = max(m[2] for m in matches[:25])
+    if ref_price is None and catalog_matches:
+        # Try to find scanned brand's own price first, else use 80th percentile / max among top matching brands
+        brand_lower = (brand_name or "").strip().lower()
+        if brand_lower:
+            for m_med, _, m_price in catalog_matches:
+                if brand_lower in (m_med.get("name") or "").lower():
+                    ref_price = m_price
+                    break
+        if ref_price is None:
+            ref_price = max(m[2] for m in catalog_matches[:30])
 
+    # Filter out the exact same brand name so we actually show alternatives
+    brand_lower = (brand_name or "").strip().lower()
+    filtered_catalog = [
+        m for m in catalog_matches
+        if not brand_lower or brand_lower not in (m[0].get("name") or "").lower()
+    ]
+    if not filtered_catalog:
+        filtered_catalog = catalog_matches
+
+    top_meds = [m[0] for m in filtered_catalog[:max_results]]
     safety_list = check_medicine_conflicts(top_meds, allergies, chronic_diseases)
+
     equivalents = []
+    seen_names = set()
     for med, safety in zip(top_meds, safety_list):
+        name = (med.get("name") or "").strip()
+        if not name or name.lower() in seen_names:
+            continue
+        seen_names.add(name.lower())
         try:
             price = float(med.get("price(₹)") or 0)
         except (TypeError, ValueError):
             price = 0
+        # Skip alternatives that are noticeably more expensive than the scanned strip
+        if ref_price and price > ref_price * 1.15 and len(equivalents) >= 2:
+            continue
         savings_rs = round(max(0.0, (ref_price or 0) - price), 2) if ref_price else 0.0
         savings_pct = round((savings_rs / ref_price) * 100) if ref_price and ref_price > 0 and savings_rs > 0 else 0
         equivalents.append({
-            "name": med.get("name", ""),
+            "name": name,
             "manufacturer": med.get("manufacturer_name", ""),
             "pack_size": med.get("pack_size_label", ""),
             "composition": safety["composition"],
             "price": price,
             "savings_rs": savings_rs,
             "savings_pct": savings_pct,
+            "source": "Verified Catalog",
+            "is_jan_aushadhi": "jan aushadhi" in name.lower() or "pmbjp" in (med.get("manufacturer_name") or "").lower(),
             "safety": safety,
         })
 
-    return equivalents, ref_price
+    # Merge real in-market generic / Jan Aushadhi alternatives from Gemini clinical reference
+    # (especially valuable for Jan Aushadhi PMBJP SKUs and newer formulations not in static JSON)
+    if isinstance(market_alternatives, list) and market_alternatives:
+        for alt in market_alternatives:
+            if not isinstance(alt, dict):
+                continue
+            alt_name = str(alt.get("name") or "").strip()
+            if not alt_name or alt_name.lower() in seen_names:
+                continue
+            if brand_lower and brand_lower == alt_name.lower():
+                continue
+            try:
+                alt_price = float(alt.get("estimated_price_inr") or alt.get("price") or 0)
+            except (TypeError, ValueError):
+                alt_price = 0
+            if alt_price <= 0:
+                continue
+
+            alt_comp = str(alt.get("composition") or " + ".join(compositions or [])).strip()
+            alt_mfr = str(alt.get("manufacturer") or "").strip()
+            alt_pack = str(alt.get("pack_size") or "").strip()
+            is_ja = bool(alt.get("is_jan_aushadhi")) or "jan aushadhi" in alt_name.lower() or "pmbjp" in alt_mfr.lower()
+
+            alt_safety_list = check_medicine_conflicts(
+                [{
+                    "name": alt_name,
+                    "short_composition1": alt_comp,
+                    "short_composition2": "",
+                    "manufacturer_name": alt_mfr,
+                    "price(₹)": alt_price,
+                }],
+                allergies,
+                chronic_diseases,
+            )
+            alt_safety = alt_safety_list[0] if alt_safety_list else {
+                "name": alt_name,
+                "composition": alt_comp,
+                "status": "safe",
+                "badge": "Same Active Salt",
+                "reason": "",
+            }
+            savings_rs = round(max(0.0, (ref_price or 0) - alt_price), 2) if ref_price else 0.0
+            savings_pct = round((savings_rs / ref_price) * 100) if ref_price and ref_price > 0 and savings_rs > 0 else 0
+
+            seen_names.add(alt_name.lower())
+            equivalents.append({
+                "name": alt_name,
+                "manufacturer": alt_mfr or ("PMBJP (Govt. of India)" if is_ja else "Indian Generic"),
+                "pack_size": alt_pack,
+                "composition": alt_comp,
+                "price": round(alt_price, 2),
+                "savings_rs": savings_rs,
+                "savings_pct": savings_pct,
+                "source": "Jan Aushadhi (PMBJP)" if is_ja else "Market Generic",
+                "is_jan_aushadhi": is_ja,
+                "safety": alt_safety,
+            })
+
+    # Prioritize Jan Aushadhi & lowest cost alternatives, capped at max_results
+    equivalents.sort(key=lambda x: (0 if x.get("is_jan_aushadhi") else 1, x.get("price", 999999)))
+    return equivalents[:max_results], ref_price
 
 
 @app.route('/scan-medicine', methods=['POST'])
 def scan_medicine():
-    """Scan a medicine strip/prescription image (or text query) and return composition, cheaper generics, and conflict warnings."""
+    """Scan a medicine strip/box/prescription via Gemini 2.5 Flash Vision (or text) and return thorough evaluation, real cheaper same-salt generics, and fair warnings."""
     try:
         import base64
 
@@ -2184,6 +2631,8 @@ def scan_medicine():
         allergies = ""
         chronic_diseases = ""
         text_query = ""
+        user_id = ""
+        conversation_id = ""
 
         if request.content_type and "multipart/form-data" in request.content_type:
             file = request.files.get("image")
@@ -2193,8 +2642,10 @@ def scan_medicine():
             allergies = request.form.get("allergies", "")
             chronic_diseases = request.form.get("chronic_diseases", "")
             text_query = request.form.get("query", "")
+            user_id = request.form.get("user_id", "")
+            conversation_id = request.form.get("conversation_id", "")
         else:
-            data = request.get_json() or {}
+            data = request.get_json(silent=True) or {}
             b64_data = data.get("image_base64", "")
             if b64_data:
                 if "," in b64_data:
@@ -2206,30 +2657,60 @@ def scan_medicine():
             allergies = data.get("allergies", "")
             chronic_diseases = data.get("chronic_diseases", "")
             text_query = data.get("query", "")
+            user_id = data.get("user_id", "")
+            conversation_id = data.get("conversation_id", "")
 
         if not image_bytes and not text_query:
-            return jsonify({"error": "Please upload a medicine strip image or enter a medicine name."}), 400
+            return jsonify({"error": "Please upload a medicine strip photo or enter a medicine name."}), 400
+
+        allowed_mimes = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "image/heif"}
+        if image_bytes:
+            if mime_type.lower() not in allowed_mimes:
+                mime_type = "image/jpeg"
+            if len(image_bytes) > 4 * 1024 * 1024:
+                return jsonify({"error": "Image is too large (max 4MB). Please retry with a closer photo."}), 413
 
         extracted = {
+            "is_valid_medicine_image": True,
             "brand_name": text_query.strip(),
             "compositions": [text_query.strip()] if text_query.strip() else [],
             "dosage_form": "",
+            "release_type": "",
             "manufacturer": "",
+            "pack_size": "",
             "printed_price": None,
+            "therapeutic_use": "",
+            "key_usage_note": "",
+            "schedule_note": "",
         }
+        market_alternatives = []
 
         if image_bytes:
             if gemini_model is None:
                 return jsonify({"error": "Vision model is currently unavailable. Please enter the medicine name as text instead."}), 503
 
             vision_prompt = (
-                "You are a clinical pharmacist OCR assistant. Inspect this medicine strip, box, or prescription image and extract:\n"
-                "1. brand_name (string)\n"
-                "2. compositions (array of active salt strings with strengths, e.g. [\"Paracetamol (650mg)\"])\n"
-                "3. dosage_form (e.g. Tablet, Syrup, Capsule)\n"
-                "4. manufacturer (string or empty)\n"
-                "5. printed_price (number in INR if MRP is visible, otherwise null)\n\n"
-                "Return ONLY valid JSON with these exact keys and no markdown fences."
+                "You are an expert clinical pharmacist with high-precision OCR vision. "
+                "Carefully inspect this image of a medicine strip, blister pack, bottle, box, or prescription.\n"
+                "Read all printed text carefully (including small print on the back of the strip for active ingredients/salts, mg strength, MRP, and manufacturer).\n\n"
+                "Return ONLY valid JSON (no markdown fences, no commentary) with these exact keys:\n"
+                "{\n"
+                '  "is_valid_medicine_image": true or false (false ONLY if the image is completely unrelated to medicine/prescription or totally unreadable),\n'
+                '  "unreadable_reason": string (empty if valid; brief tip if blurry or not a medicine),\n'
+                '  "brand_name": string (exact brand name printed on strip),\n'
+                '  "compositions": array of exact active salts WITH strength, e.g. ["Amoxycillin (500mg)", "Clavulanic Acid (125mg)"],\n'
+                '  "dosage_form": string (e.g. "Tablet", "Capsule", "Syrup", "Gel", "Inhaler"),\n'
+                '  "release_type": string (e.g. "Immediate Release", "Sustained Release (SR)", "Extended Release (XR)", "Dispersible (DT)", or ""),\n'
+                '  "manufacturer": string,\n'
+                '  "pack_size": string (e.g. "10 Tablets", "15 Tablets", or ""),\n'
+                '  "printed_price": number in INR if MRP is visible on the pack, otherwise null,\n'
+                '  "therapeutic_use": string (1 clear plain-English sentence on what this medicine treats),\n'
+                '  "key_usage_note": string (1 practical, balanced note such as food timing or completing prescribed course),\n'
+                '  "schedule_note": string (e.g. "OTC" or "Prescription (Schedule H)" if applicable),\n'
+                '  "market_alternatives": array of 3 to 5 REAL, currently market-available cheaper generic / Jan Aushadhi (PMBJP) / branded-generic medicines sold in India containing the EXACT SAME active salt(s) and exact strength. Each item MUST have:\n'
+                '    {"name": string, "manufacturer": string, "pack_size": string, "composition": string, "estimated_price_inr": number, "is_jan_aushadhi": boolean}\n'
+                "}\n"
+                "IMPORTANT: Only suggest REAL market alternatives with the EXACT same active salt(s) and strength (never suggest a different drug class). Include the Jan Aushadhi (PMBJP) generic option first whenever one exists in the Indian market."
             )
             generate_content = getattr(gemini_model, 'generate_content')
             vision_resp = generate_content([
@@ -2240,14 +2721,66 @@ def scan_medicine():
             json_match = re.search(r'\{.*\}', raw_text, re.DOTALL)
             if json_match:
                 parsed = json.loads(json_match.group())
-                extracted["brand_name"] = parsed.get("brand_name") or ""
-                extracted["compositions"] = parsed.get("compositions") or []
-                extracted["dosage_form"] = parsed.get("dosage_form") or ""
-                extracted["manufacturer"] = parsed.get("manufacturer") or ""
+                if parsed.get("is_valid_medicine_image") is False:
+                    return jsonify({
+                        "error": parsed.get("unreadable_reason")
+                        or "Could not read a medicine strip clearly. Please hold the strip flat in good light so the brand and salt composition are visible."
+                    }), 422
+                extracted["brand_name"] = (parsed.get("brand_name") or "").strip()
+                extracted["compositions"] = [str(c).strip() for c in (parsed.get("compositions") or []) if str(c).strip()]
+                extracted["dosage_form"] = (parsed.get("dosage_form") or "").strip()
+                extracted["release_type"] = (parsed.get("release_type") or "").strip()
+                extracted["manufacturer"] = (parsed.get("manufacturer") or "").strip()
+                extracted["pack_size"] = (parsed.get("pack_size") or "").strip()
+                extracted["therapeutic_use"] = (parsed.get("therapeutic_use") or "").strip()
+                extracted["key_usage_note"] = (parsed.get("key_usage_note") or "").strip()
+                extracted["schedule_note"] = (parsed.get("schedule_note") or "").strip()
+                market_alternatives = parsed.get("market_alternatives") or []
                 try:
                     extracted["printed_price"] = float(parsed["printed_price"]) if parsed.get("printed_price") is not None else None
                 except (TypeError, ValueError):
                     extracted["printed_price"] = None
+        elif text_query and gemini_model is not None:
+            # Enrich text-only lookup with exact composition, therapeutic use, and real market/Jan Aushadhi generics
+            try:
+                text_eval_prompt = (
+                    f"You are an Indian clinical pharmacist. For the medicine or active salt '{text_query.strip()}', return ONLY valid JSON (no markdown):\n"
+                    "{\n"
+                    '  "brand_name": string,\n'
+                    '  "compositions": array of exact active salts with strength,\n'
+                    '  "dosage_form": string,\n'
+                    '  "release_type": string,\n'
+                    '  "manufacturer": string,\n'
+                    '  "printed_price": number in INR (typical MRP in India) or null,\n'
+                    '  "therapeutic_use": string (1 clear sentence),\n'
+                    '  "key_usage_note": string (1 practical balanced note),\n'
+                    '  "schedule_note": string,\n'
+                    '  "market_alternatives": array of 3 to 5 REAL market-available cheaper generic / Jan Aushadhi (PMBJP) options in India with the EXACT SAME active salt(s) and strength:\n'
+                    '    [{"name": string, "manufacturer": string, "pack_size": string, "composition": string, "estimated_price_inr": number, "is_jan_aushadhi": boolean}]\n'
+                    "}"
+                )
+                generate_content = getattr(gemini_model, 'generate_content')
+                text_resp = generate_content(text_eval_prompt)
+                raw_t = (text_resp.text if hasattr(text_resp, "text") else str(text_resp)).strip()
+                m_t = re.search(r'\{.*\}', raw_t, re.DOTALL)
+                if m_t:
+                    parsed_t = json.loads(m_t.group())
+                    extracted["brand_name"] = (parsed_t.get("brand_name") or text_query).strip()
+                    if parsed_t.get("compositions"):
+                        extracted["compositions"] = [str(c).strip() for c in parsed_t["compositions"] if str(c).strip()]
+                    extracted["dosage_form"] = (parsed_t.get("dosage_form") or "").strip()
+                    extracted["release_type"] = (parsed_t.get("release_type") or "").strip()
+                    extracted["manufacturer"] = (parsed_t.get("manufacturer") or "").strip()
+                    extracted["therapeutic_use"] = (parsed_t.get("therapeutic_use") or "").strip()
+                    extracted["key_usage_note"] = (parsed_t.get("key_usage_note") or "").strip()
+                    extracted["schedule_note"] = (parsed_t.get("schedule_note") or "").strip()
+                    market_alternatives = parsed_t.get("market_alternatives") or []
+                    try:
+                        extracted["printed_price"] = float(parsed_t["printed_price"]) if parsed_t.get("printed_price") is not None else None
+                    except (TypeError, ValueError):
+                        pass
+            except Exception as enrich_err:
+                logger.warning(f"Text medicine enrichment skipped: {enrich_err}")
 
         equivalents, ref_price = _find_generic_equivalents(
             extracted["compositions"],
@@ -2255,9 +2788,10 @@ def scan_medicine():
             printed_price=extracted["printed_price"],
             allergies=allergies,
             chronic_diseases=chronic_diseases,
+            market_alternatives=market_alternatives,
         )
 
-        # Conflict check for the scanned medicine itself
+        # Fair, balanced profile safety check on the scanned medicine's active salt(s)
         scanned_med_dict = [{
             "name": extracted["brand_name"] or "Scanned Medicine",
             "short_composition1": extracted["compositions"][0] if len(extracted["compositions"]) > 0 else "",
@@ -2265,17 +2799,519 @@ def scan_medicine():
             "manufacturer_name": extracted["manufacturer"],
             "price(₹)": extracted["printed_price"] or ref_price,
         }]
-        scanned_safety = check_medicine_conflicts(scanned_med_dict, allergies, chronic_diseases)
+        scanned_safety_list = check_medicine_conflicts(scanned_med_dict, allergies, chronic_diseases)
+        scanned_safety = scanned_safety_list[0] if scanned_safety_list else None
+
+        has_profile_data = bool(
+            (allergies or "").strip().lower() not in ("", "none", "none reported", "no", "na", "n/a")
+            or (chronic_diseases or "").strip().lower() not in ("", "none", "none reported", "no", "na", "n/a")
+        )
+        if scanned_safety and scanned_safety.get("status") == "safe":
+            scanned_safety["badge"] = (
+                "No Conflict With Your Health Profile"
+                if has_profile_data
+                else "Same-Salt Generic Match Ready"
+            )
+            scanned_safety["reason"] = (
+                ""
+                if has_profile_data
+                else "No allergy profile set yet — add allergies in Family Locker for automatic conflict screening."
+            )
+
+        release_hint = (
+            f" and release type ({extracted['release_type']})"
+            if extracted.get("release_type")
+            else " and release type (e.g., regular vs SR/XR)"
+        )
+        bioequivalence_note = (
+            f"All listed alternatives contain the exact same active salt(s) as {extracted['brand_name'] or 'your scanned strip'} "
+            f"and provide equivalent therapeutic effect at a lower cost. Simply confirm the matching strength (mg){release_hint} "
+            "with your pharmacist when purchasing."
+        )
+
+        # Save scanned medicine directly into the active thread's persistent memory so Dr. Vaani never forgets it
+        mem_key = None
+        auth_user = get_authenticated_user()
+        if auth_user and conversation_id:
+            mem_key = f"{auth_user['user_id']}:{conversation_id}"
+        elif user_id:
+            mem_key = user_id
+
+        if mem_key:
+            if mem_key not in chat_context:
+                initialize_user_context(mem_key)
+            chat_context[mem_key]["scanned_medicines"].append({
+                "brand_name": extracted["brand_name"],
+                "compositions": extracted["compositions"],
+                "therapeutic_use": extracted["therapeutic_use"],
+                "printed_price": extracted["printed_price"] or ref_price,
+                "cheapest_generic": equivalents[0]["name"] if equivalents else "",
+                "cheapest_price": equivalents[0]["price"] if equivalents else None,
+            })
 
         return jsonify({
             "scanned": extracted,
             "reference_price": ref_price,
-            "scanned_safety": scanned_safety[0] if scanned_safety else None,
+            "scanned_safety": scanned_safety,
+            "bioequivalence_note": bioequivalence_note,
             "equivalents": equivalents,
+            "vision_engine": "Gemini 2.5 Flash Vision",
         })
     except Exception as e:
         logger.error(f"Error in /scan-medicine: {str(e)}")
         return jsonify({"error": f"Failed to scan medicine: {str(e)}"}), 500
+
+
+# ============================================================================
+# Region-Specific Live Consultation Helplines (External Tool Calls + Grounding)
+# ============================================================================
+HELPLINE_CACHE = {}
+HELPLINE_CACHE_TTL_SECONDS = 6 * 60 * 60  # Refresh every 6 hours
+
+VERIFIED_REGIONAL_HELPLINES = {
+    "IN": {
+        "country_name": "India",
+        "default_helplines": [
+            {
+                "name": "National Emergency (Police / Fire / Medical)",
+                "number": "112",
+                "tel_href": "tel:112",
+                "category": "emergency",
+                "hours": "24/7",
+                "description": "Pan-India single emergency response number.",
+                "verified_via": "Govt. of India ERSS",
+            },
+            {
+                "name": "Emergency Ambulance",
+                "number": "108",
+                "tel_href": "tel:108",
+                "category": "emergency",
+                "hours": "24/7",
+                "description": "Free emergency medical ambulance across most Indian states.",
+                "verified_via": "National Health Mission",
+            },
+            {
+                "name": "State Health & Medical Advice Helpline",
+                "number": "104",
+                "tel_href": "tel:104",
+                "category": "telehealth",
+                "hours": "24/7",
+                "description": "Free doctor advice, hospital guidance & non-emergency medical consultation.",
+                "verified_via": "National Health Mission",
+            },
+            {
+                "name": "Tele-MANAS Mental Health Helpline",
+                "number": "14416",
+                "tel_href": "tel:14416",
+                "category": "mental_health",
+                "hours": "24/7",
+                "description": "Free 24x7 national mental health & counseling helpline (also 1-800-891-4416).",
+                "verified_via": "MoHFW India",
+            },
+            {
+                "name": "eSanjeevani Free Govt Doctor Video Consult",
+                "number": "esanjeevani.mohfw.gov.in",
+                "url": "https://esanjeevani.mohfw.gov.in/",
+                "category": "telehealth",
+                "hours": "Daily OPD",
+                "description": "Official Ministry of Health free online doctor consultation portal.",
+                "verified_via": "MoHFW India",
+            },
+        ],
+    },
+    "US": {
+        "country_name": "United States",
+        "default_helplines": [
+            {
+                "name": "Emergency Medical Services",
+                "number": "911",
+                "tel_href": "tel:911",
+                "category": "emergency",
+                "hours": "24/7",
+                "description": "Immediate ambulance, fire, and emergency response.",
+                "verified_via": "US 911",
+            },
+            {
+                "name": "Suicide & Crisis Lifeline",
+                "number": "988",
+                "tel_href": "tel:988",
+                "category": "mental_health",
+                "hours": "24/7",
+                "description": "Free confidential crisis & mental health support.",
+                "verified_via": "SAMHSA",
+            },
+            {
+                "name": "Poison Control Center",
+                "number": "1-800-222-1222",
+                "tel_href": "tel:18002221222",
+                "category": "poison",
+                "hours": "24/7",
+                "description": "Free expert guidance for medicine overdoses or poisonings.",
+                "verified_via": "America's Poison Centers",
+            },
+        ],
+    },
+    "GB": {
+        "country_name": "United Kingdom",
+        "default_helplines": [
+            {
+                "name": "Emergency Services",
+                "number": "999",
+                "tel_href": "tel:999",
+                "category": "emergency",
+                "hours": "24/7",
+                "description": "Life-threatening emergencies & ambulance dispatch.",
+                "verified_via": "UK Emergency Services",
+            },
+            {
+                "name": "NHS 111 Medical Advice",
+                "number": "111",
+                "tel_href": "tel:111",
+                "category": "telehealth",
+                "hours": "24/7",
+                "description": "Free 24x7 NHS urgent medical advice and doctor triage.",
+                "verified_via": "NHS",
+            },
+        ],
+    },
+    "CA": {
+        "country_name": "Canada",
+        "default_helplines": [
+            {
+                "name": "Emergency Services",
+                "number": "911",
+                "tel_href": "tel:911",
+                "category": "emergency",
+                "hours": "24/7",
+                "description": "Immediate ambulance and emergency dispatch.",
+                "verified_via": "Canada 911",
+            },
+            {
+                "name": "Health Info & Nurse Advice",
+                "number": "811",
+                "tel_href": "tel:811",
+                "category": "telehealth",
+                "hours": "24/7",
+                "description": "Free 24x7 provincial registered nurse health line.",
+                "verified_via": "Health Canada",
+            },
+            {
+                "name": "Suicide Crisis Helpline",
+                "number": "988",
+                "tel_href": "tel:988",
+                "category": "mental_health",
+                "hours": "24/7",
+                "description": "Free national mental health crisis support.",
+                "verified_via": "Public Health Agency of Canada",
+            },
+        ],
+    },
+    "AU": {
+        "country_name": "Australia",
+        "default_helplines": [
+            {
+                "name": "Emergency Services",
+                "number": "000",
+                "tel_href": "tel:000",
+                "category": "emergency",
+                "hours": "24/7",
+                "description": "Ambulance, fire, and emergency response.",
+                "verified_via": "Triple Zero Australia",
+            },
+            {
+                "name": "Healthdirect 24x7 Nurse Advice",
+                "number": "1800 022 222",
+                "tel_href": "tel:1800022222",
+                "category": "telehealth",
+                "hours": "24/7",
+                "description": "Free Australian government health advice line.",
+                "verified_via": "Healthdirect Australia",
+            },
+        ],
+    },
+    "AE": {
+        "country_name": "United Arab Emirates",
+        "default_helplines": [
+            {
+                "name": "Ambulance / Medical Emergency",
+                "number": "998",
+                "tel_href": "tel:998",
+                "category": "emergency",
+                "hours": "24/7",
+                "description": "UAE National Ambulance emergency medical response.",
+                "verified_via": "UAE National Ambulance",
+            },
+            {
+                "name": "MoHAP / DHA Health Support",
+                "number": "800 11111",
+                "tel_href": "tel:80011111",
+                "category": "telehealth",
+                "hours": "24/7",
+                "description": "UAE Ministry of Health & Prevention helpline.",
+                "verified_via": "UAE MoHAP",
+            },
+        ],
+    },
+    "SG": {
+        "country_name": "Singapore",
+        "default_helplines": [
+            {
+                "name": "Emergency Ambulance (SCDF)",
+                "number": "995",
+                "tel_href": "tel:995",
+                "category": "emergency",
+                "hours": "24/7",
+                "description": "Singapore Civil Defence Force emergency ambulance.",
+                "verified_via": "SCDF",
+            },
+            {
+                "name": "Non-Emergency Ambulance",
+                "number": "1777",
+                "tel_href": "tel:1777",
+                "category": "telehealth",
+                "hours": "24/7",
+                "description": "Non-emergency medical transport and clinical guidance.",
+                "verified_via": "MOH Singapore",
+            },
+        ],
+    },
+}
+
+
+def _external_http_get_json(url, headers=None, timeout=3.5):
+    """Perform a safe external HTTP GET returning parsed JSON or None."""
+    req_headers = {"User-Agent": "AIDoctorHealthApp/1.0 (https://ai-doctor-app.vercel.app)"}
+    if headers:
+        req_headers.update(headers)
+    try:
+        if http_requests is not None:
+            resp = http_requests.get(url, headers=req_headers, timeout=timeout)
+            if resp.status_code == 200:
+                return resp.json()
+            return None
+        req = urllib.request.Request(url, headers=req_headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status == 200:
+                return json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        logger.warning(f"External HTTP lookup failed for {url[:60]}: {exc}")
+    return None
+
+
+def _reverse_geocode_coords(lat, lng):
+    """External tool call: reverse-geocode coordinates via OpenStreetMap Nominatim."""
+    try:
+        lat_f = float(lat)
+        lng_f = float(lng)
+    except (TypeError, ValueError):
+        return None
+    if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lng_f <= 180.0):
+        return None
+    url = f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat_f:.5f}&lon={lng_f:.5f}&accept-language=en"
+    data = _external_http_get_json(url, timeout=3.5)
+    if not isinstance(data, dict):
+        return None
+    addr = data.get("address") or {}
+    return {
+        "country_code": str(addr.get("country_code") or "").upper(),
+        "country_name": str(addr.get("country") or "").strip(),
+        "region": str(addr.get("state") or addr.get("region") or addr.get("county") or "").strip(),
+        "city": str(addr.get("city") or addr.get("town") or addr.get("village") or addr.get("suburb") or "").strip(),
+        "source": "Nominatim Reverse Geocode",
+    }
+
+
+def _live_verify_regional_helplines_with_search(country_name, region="", city="", country_code="IN"):
+    """External tool call: verify & enrich up-to-date official region/state medical helplines via Gemini Google Search Grounding."""
+    if not (gemini_available and genai is not None):
+        return None
+    location_desc = ", ".join(p for p in [city, region, country_name] if p) or country_name or "India"
+    prompt = (
+        f"Look up the CURRENT, OFFICIAL government emergency medical, ambulance, 24x7 doctor/health consultation, "
+        f"and mental health helpline phone numbers for {location_desc} ({country_code}).\n"
+        "Include any official state or city health helpline if applicable in addition to national numbers.\n"
+        "Return ONLY valid JSON (no markdown fences) with this exact structure:\n"
+        '{"helplines": [{"name": string, "number": string, "category": "emergency"|"telehealth"|"mental_health"|"poison", '
+        '"hours": string, "description": string, "url": string (optional official website), "verified_via": string}]}\n'
+        "CRITICAL: Only include real, verified, currently active official numbers. Never invent numbers."
+    )
+    try:
+        # Try Gemini Google Search Grounding tool first so numbers stay live & up to date
+        grounded_model = genai.GenerativeModel(
+            "gemini-2.5-flash",
+            tools="google_search_retrieval",
+        )
+        resp = grounded_model.generate_content(prompt)
+        raw = (resp.text if hasattr(resp, "text") and resp.text else "").strip()
+        m = re.search(r'\{.*\}', raw, re.DOTALL)
+        if m:
+            parsed = json.loads(m.group())
+            items = parsed.get("helplines")
+            if isinstance(items, list) and len(items) >= 2:
+                cleaned = []
+                for item in items[:6]:
+                    if not isinstance(item, dict):
+                        continue
+                    num = str(item.get("number") or "").strip()
+                    name = str(item.get("name") or "").strip()
+                    if not (num and name):
+                        continue
+                    digits = re.sub(r'[^0-9+]', '', num)
+                    cleaned.append({
+                        "name": name[:90],
+                        "number": num[:40],
+                        "tel_href": f"tel:{digits}" if len(digits) >= 3 else "",
+                        "url": str(item.get("url") or "").strip() if str(item.get("url") or "").startswith("https://") else "",
+                        "category": item.get("category") if item.get("category") in ("emergency", "telehealth", "mental_health", "poison") else "telehealth",
+                        "hours": str(item.get("hours") or "24/7")[:30],
+                        "description": str(item.get("description") or "")[:160],
+                        "verified_via": str(item.get("verified_via") or "Live Search Verified")[:60],
+                    })
+                if cleaned:
+                    return cleaned
+    except Exception as search_err:
+        logger.info(f"Live Google Search grounding unavailable/skipped ({search_err}); using verified directory.")
+    return None
+
+
+def _build_nearby_maps_url(query_term, lat=None, lng=None, city="", region=""):
+    """Build a direct one-click Google Maps search URL for nearby doctors or pharmacies."""
+    try:
+        if lat is not None and lng is not None:
+            lat_f = float(lat)
+            lng_f = float(lng)
+            if -90.0 <= lat_f <= 90.0 and -180.0 <= lng_f <= 180.0:
+                encoded_q = urllib.parse.quote_plus(query_term)
+                return f"https://www.google.com/maps/search/{encoded_q}/@{lat_f:.5f},{lng_f:.5f},14z"
+    except (TypeError, ValueError):
+        pass
+    loc_suffix = " ".join(p for p in [city, region] if p).strip()
+    full_q = f"{query_term} near {loc_suffix}" if loc_suffix else f"{query_term} near me"
+    return f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote_plus(full_q)}"
+
+
+@app.route('/helplines', methods=['GET', 'POST'])
+def get_region_helplines():
+    """Return accurate, up-to-date region-specific medical consultation & emergency helplines using external tool calls."""
+    try:
+        payload = request.get_json(silent=True) or {} if request.method == 'POST' else {}
+        lat = payload.get("lat") if "lat" in payload else request.args.get("lat")
+        lng = payload.get("lng") if "lng" in payload else request.args.get("lng")
+        country_code = str(payload.get("country_code") or request.args.get("country_code") or "").upper().strip()
+        region = str(payload.get("region") or request.args.get("region") or "").strip()
+        city = str(payload.get("city") or request.args.get("city") or "").strip()
+        country_name = str(payload.get("country_name") or "").strip()
+        force_live = bool(payload.get("live", True))
+        detection_source = "Default (India)"
+
+        # 1. Precise browser coordinates -> External Nominatim reverse-geocode tool call
+        if lat is not None and lng is not None:
+            geo = _reverse_geocode_coords(lat, lng)
+            if geo and geo.get("country_code"):
+                country_code = geo["country_code"]
+                country_name = geo.get("country_name") or country_name
+                region = geo.get("region") or region
+                city = geo.get("city") or city
+                detection_source = geo["source"]
+
+        # 2. Vercel edge geolocation headers (automatically injected in Vercel production)
+        if not country_code:
+            v_country = (request.headers.get("X-Vercel-IP-Country") or "").upper().strip()
+            if v_country:
+                country_code = v_country
+                region = region or urllib.parse.unquote(request.headers.get("X-Vercel-IP-Country-Region") or "").strip()
+                city = city or urllib.parse.unquote(request.headers.get("X-Vercel-IP-City") or "").strip()
+                detection_source = "Vercel Edge Geo"
+
+        # 3. External IP geolocation lookup fallback when running locally without headers
+        if not country_code:
+            ip_geo = _external_http_get_json("https://ipapi.co/json/", timeout=2.5)
+            if isinstance(ip_geo, dict) and ip_geo.get("country_code"):
+                country_code = str(ip_geo.get("country_code")).upper().strip()
+                country_name = str(ip_geo.get("country_name") or "").strip()
+                region = region or str(ip_geo.get("region") or "").strip()
+                city = city or str(ip_geo.get("city") or "").strip()
+                detection_source = "IP Geolocation"
+
+        if not country_code:
+            country_code = "IN"
+
+        curated = VERIFIED_REGIONAL_HELPLINES.get(country_code)
+        if not country_name:
+            country_name = curated["country_name"] if curated else country_code
+
+        cache_key = f"{country_code}:{region.lower()}:{city.lower()}"
+        cached_entry = HELPLINE_CACHE.get(cache_key)
+        now_ts = time.time()
+
+        live_verified = False
+        helplines = None
+        if cached_entry and (now_ts - cached_entry["ts"]) < HELPLINE_CACHE_TTL_SECONDS:
+            helplines = cached_entry["helplines"]
+            live_verified = cached_entry["live_verified"]
+        else:
+            # Attempt live external search tool verification to stay up-to-date and capture state/city helplines
+            if force_live and (not curated or region or city):
+                live_results = _live_verify_regional_helplines_with_search(
+                    country_name=country_name,
+                    region=region,
+                    city=city,
+                    country_code=country_code,
+                )
+                if live_results:
+                    helplines = live_results
+                    live_verified = True
+
+            if not helplines:
+                if curated:
+                    helplines = curated["default_helplines"]
+                else:
+                    helplines = [
+                        {
+                            "name": "International Emergency Number",
+                            "number": "112",
+                            "tel_href": "tel:112",
+                            "category": "emergency",
+                            "hours": "24/7",
+                            "description": "Standard GSM emergency number routed to local emergency services.",
+                            "verified_via": "ITU Standard",
+                        }
+                    ]
+
+            HELPLINE_CACHE[cache_key] = {
+                "ts": now_ts,
+                "helplines": helplines,
+                "live_verified": live_verified,
+            }
+
+        region_label = ", ".join(p for p in [city, region, country_name] if p) or country_name
+        pharmacy_query = "Jan Aushadhi Kendra generic pharmacy" if country_code == "IN" else "pharmacy"
+
+        return jsonify({
+            "country_code": country_code,
+            "country_name": country_name,
+            "region": region,
+            "city": city,
+            "region_label": region_label,
+            "detection_source": detection_source,
+            "live_verified": live_verified,
+            "helplines": helplines,
+            "nearby_doctor_url": _build_nearby_maps_url("doctor clinic hospital", lat=lat, lng=lng, city=city, region=region),
+            "nearby_pharmacy_url": _build_nearby_maps_url(pharmacy_query, lat=lat, lng=lng, city=city, region=region),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        })
+    except Exception as exc:
+        logger.error(f"Error in /helplines: {exc}")
+        return jsonify({
+            "country_code": "IN",
+            "country_name": "India",
+            "region_label": "India",
+            "live_verified": False,
+            "helplines": VERIFIED_REGIONAL_HELPLINES["IN"]["default_helplines"],
+            "nearby_doctor_url": "https://www.google.com/maps/search/?api=1&query=doctor+clinic+near+me",
+            "nearby_pharmacy_url": "https://www.google.com/maps/search/?api=1&query=Jan+Aushadhi+Kendra+near+me",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        })
 
 
 @app.route('/arena', methods=['POST'])

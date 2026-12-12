@@ -4,20 +4,32 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  ExternalLink,
   FileText,
+  LocateFixed,
+  MapPin,
   PhoneCall,
   Printer,
   Share2,
+  Stethoscope,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PatientDetailsData } from "./PatientDetailsForm";
+import {
+  DEFAULT_HELPLINES_FALLBACK,
+  RegionHelplinesData,
+  buildNearbyDoctorUrl,
+} from "@/lib/regionHelplines";
 
 interface RedFlagEscalationCardProps {
   messageId: string;
   originalSymptom?: string;
   patientDetails?: Partial<PatientDetailsData>;
   medicines?: string[];
+  regionData?: RegionHelplinesData | null;
+  isUpdatingLocation?: boolean;
+  onRequestPreciseLocation?: () => void;
 }
 
 const TIMER_STORAGE_KEY = "ai_doctor_escalation_timers_v1";
@@ -103,6 +115,9 @@ export function RedFlagEscalationCard({
   originalSymptom = "",
   patientDetails,
   medicines = [],
+  regionData,
+  isUpdatingLocation = false,
+  onRequestPreciseLocation,
 }: RedFlagEscalationCardProps) {
   const [timer, setTimer] = useState<TimerRecord | null>(() =>
     loadTimer(messageId)
@@ -117,6 +132,10 @@ export function RedFlagEscalationCard({
     const id = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(id);
   }, [timer]);
+
+  const effectiveRegion = regionData || DEFAULT_HELPLINES_FALLBACK;
+  const doctorUrl = buildNearbyDoctorUrl(effectiveRegion, originalSymptom);
+  const helplines = effectiveRegion.helplines || DEFAULT_HELPLINES_FALLBACK.helplines;
 
   const startTimer = () => {
     const startedAt = Date.now();
@@ -196,17 +215,90 @@ export function RedFlagEscalationCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-800 dark:text-rose-200">
           <Clock className="h-4 w-4 text-rose-600 dark:text-rose-400 flex-shrink-0" />
-          <span>48h Red-Flag Escalation & Clinic Handoff</span>
+          <span>Care Follow-Up, Local Helplines &amp; Doctor Handoff</span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowHandoff(true)}
-          className="min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-white dark:bg-gray-800 border border-rose-200 dark:border-rose-800 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-200 hover:bg-rose-100/60 dark:hover:bg-rose-900/40 whitespace-nowrap"
-        >
-          <FileText className="h-3.5 w-3.5" />
-          <span>Doctor Handoff Card</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <a
+            href={doctorUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors"
+          >
+            <Stethoscope className="h-3.5 w-3.5" />
+            <span>Consult a Real Doctor Nearby</span>
+            <MapPin className="h-3 w-3 opacity-85" />
+          </a>
+
+          <button
+            type="button"
+            onClick={() => setShowHandoff(true)}
+            className="min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-white dark:bg-gray-800 border border-rose-200 dark:border-rose-800 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-200 hover:bg-rose-100/60 dark:hover:bg-rose-900/40 whitespace-nowrap"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>Doctor Handoff Card</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Live Region-Specific Consultation & Emergency Helplines */}
+      <div className="rounded-lg bg-white/90 dark:bg-gray-900/60 border border-rose-200/80 dark:border-rose-900/60 p-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-700 dark:text-gray-200">
+            <PhoneCall className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
+            <span>
+              Helplines for {effectiveRegion.region_label}
+              {effectiveRegion.live_verified ? " · Live Verified" : ""}
+            </span>
+          </div>
+          {onRequestPreciseLocation && (
+            <button
+              type="button"
+              disabled={isUpdatingLocation}
+              onClick={onRequestPreciseLocation}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-60"
+            >
+              <LocateFixed className="h-3 w-3" />
+              <span>{isUpdatingLocation ? "Locating..." : "Use Precise Location"}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {helplines.slice(0, 5).map((h, idx) =>
+            h.tel_href ? (
+              <a
+                key={`${h.number}-${idx}`}
+                href={h.tel_href}
+                title={`${h.name} (${h.hours}) — ${h.description}`}
+                className={cn(
+                  "min-h-[38px] sm:min-h-[32px] inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors",
+                  h.category === "emergency"
+                    ? "bg-red-600 hover:bg-red-700 text-white"
+                    : "bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-800 dark:text-gray-100 border border-gray-200 dark:border-gray-700"
+                )}
+              >
+                <PhoneCall className="h-3 w-3 flex-shrink-0" />
+                <span>{h.number}</span>
+                <span className="font-normal opacity-85 truncate max-w-[140px]">
+                  {h.name.replace(/\s*\(.*?\)/g, "")}
+                </span>
+              </a>
+            ) : h.url ? (
+              <a
+                key={`${h.name}-${idx}`}
+                href={h.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={h.description}
+                className="min-h-[38px] sm:min-h-[32px] inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
+              >
+                <span>{h.name}</span>
+                <ExternalLink className="h-3 w-3 flex-shrink-0" />
+              </a>
+            ) : null
+          )}
+        </div>
       </div>
 
       {/* Timer Controls */}
@@ -264,20 +356,28 @@ export function RedFlagEscalationCard({
             <span>Please Seek Medical Care Promptly</span>
           </div>
           <p className="text-[11px] leading-relaxed">
-            If experiencing high fever, chest pain, breathing difficulty, or persistent vomiting, visit the nearest clinic or call emergency services immediately.
+            If experiencing high fever, chest pain, breathing difficulty, or persistent vomiting, visit the nearest clinic or call your local emergency helpline immediately.
           </p>
           <div className="flex flex-wrap gap-2 pt-0.5">
+            {helplines
+              .filter((h) => h.tel_href && h.category === "emergency")
+              .slice(0, 2)
+              .map((h, idx) => (
+                <a
+                  key={`emerg-${idx}`}
+                  href={h.tel_href}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-red-600 text-white px-3 py-1.5 text-xs font-semibold"
+                >
+                  <PhoneCall className="h-3.5 w-3.5" /> Call {h.number} ({h.name.split(" ")[0]})
+                </a>
+              ))}
             <a
-              href="tel:112"
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-red-600 text-white px-3 py-1.5 text-xs font-semibold"
+              href={doctorUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-blue-600 text-white px-3 py-1.5 text-xs font-semibold"
             >
-              <PhoneCall className="h-3.5 w-3.5" /> Call 112 (Emergency)
-            </a>
-            <a
-              href="tel:108"
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-red-700 text-white px-3 py-1.5 text-xs font-semibold"
-            >
-              <PhoneCall className="h-3.5 w-3.5" /> Call 108 (Ambulance)
+              <MapPin className="h-3.5 w-3.5" /> Nearest Doctor / Clinic
             </a>
             <button
               type="button"
@@ -397,6 +497,17 @@ export function RedFlagEscalationCard({
                   </span>
                 </div>
               </div>
+
+              <a
+                href={doctorUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold px-3"
+              >
+                <Stethoscope className="h-4 w-4" />
+                <span>Consult a Real Doctor Nearby</span>
+                <MapPin className="h-4 w-4" />
+              </a>
 
               <div className="grid grid-cols-3 gap-2">
                 <button

@@ -1,5 +1,6 @@
 import { PatientDetailsData } from "@/components/PatientDetailsForm";
 import { MedicineSafetyItem } from "@/components/MedicineSafetyCard";
+import { MedicineScanResult } from "@/components/MedicineScanCard";
 
 export interface ConversationSummary {
   id: string;
@@ -15,6 +16,7 @@ export interface ConversationSummary {
 export interface PersistedMessageMetadata {
   medicines?: string[];
   medicineSafety?: MedicineSafetyItem[];
+  scanResult?: MedicineScanResult;
   isMedicalConsultation?: boolean;
   consultationSymptom?: string;
   consultationDetails?: Partial<PatientDetailsData>;
