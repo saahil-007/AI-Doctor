@@ -66,8 +66,13 @@ export function ResponseCard({
     return () => clearInterval(typingInterval);
   }, [content, isTyping, role]);
 
+  const activeText =
+    currentLanguage === "en"
+      ? displayedContent
+      : translatedContent?.[currentLanguage] || displayedContent;
+
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(content);
+    await navigator.clipboard.writeText(activeText);
     setIsCopied(true);
     setTimeout(() => setIsCopied(false), 2000);
   };
@@ -85,8 +90,8 @@ export function ResponseCard({
   if (role === "user") {
     return (
       <div className={cn("flex justify-end group", className)}>
-        <div className="rounded-xl bg-primary text-primary-foreground px-5 py-3.5 max-w-[85%] shadow-md hover:shadow-lg transition-all duration-200 group-hover:scale-[1.02]">
-          <p className="text-sm leading-relaxed whitespace-pre-wrap">{content}</p>
+        <div className="rounded-xl bg-primary text-primary-foreground px-4 py-3 sm:px-5 sm:py-3.5 max-w-[88%] sm:max-w-[85%] shadow-md">
+          <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">{content}</p>
         </div>
       </div>
     );
@@ -94,29 +99,23 @@ export function ResponseCard({
 
   return (
     <div className={cn("space-y-2 group", className)}>
-      <div className="rounded-xl border border-border bg-card p-5 transition-all duration-300 hover:shadow-xl hover:border-primary/20 hover:-translate-y-0.5">
-        <div className="flex items-start justify-between gap-3 mb-4">
+      <div className="rounded-xl border border-border bg-card p-4 sm:p-5 transition-all duration-200 hover:shadow-md hover:border-primary/20">
+        <div className="flex items-start justify-between gap-2 mb-3">
           <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 mb-1">
-              <div className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
-              <h3 className="font-semibold text-foreground text-sm">Medical Analysis</h3>
-            </div>
+            <h3 className="font-semibold text-foreground text-sm mb-0.5">Medical Analysis</h3>
             {(timestamp || tokenCount) && (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                {timestamp && <span className="font-medium">{getTimeAgo()}</span>}
-                {timestamp && tokenCount && <span>•</span>}
-                {tokenCount && (
-                  <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
-                    {tokenCount} tokens
-                  </span>
-                )}
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+                {timestamp && <span>{getTimeAgo()}</span>}
+                {timestamp && tokenCount && <span aria-hidden="true">·</span>}
+                {tokenCount && <span>{tokenCount} tokens</span>}
               </div>
             )}
           </div>
           <Button
             variant="ghost"
             size="icon"
-            className="h-8 w-8 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity"
+            aria-label={isCopied ? "Copied" : "Copy response"}
+            className="min-h-[40px] min-w-[40px] sm:h-8 sm:w-8 shrink-0 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity"
             onClick={handleCopy}
             disabled={!isComplete}
           >
@@ -128,8 +127,8 @@ export function ResponseCard({
           </Button>
         </div>
         <div className="prose prose-sm max-w-none">
-          <p className="text-sm leading-relaxed text-foreground whitespace-pre-wrap">
-            {displayedContent}
+          <p className="text-sm leading-relaxed text-foreground whitespace-pre-wrap break-words">
+            {activeText}
             {!isComplete && (
               <motion.span 
                 className="inline-block w-0.5 h-4 bg-primary ml-1"
@@ -144,9 +143,11 @@ export function ResponseCard({
               {/* Speaker button */}
               {onTextToSpeech && (
                 <button
-                  onClick={() => onTextToSpeech(messageId, displayedContent)}
+                  type="button"
+                  aria-label={speakingMessageId === messageId ? "Stop speaking" : "Listen to response"}
+                  onClick={() => onTextToSpeech(messageId, activeText)}
                   className={cn(
-                    "p-2 rounded-full",
+                    "min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-full transition-colors active:scale-95",
                     speakingMessageId === messageId
                       ? "bg-red-100 text-red-600 hover:bg-red-200 dark:bg-red-900 dark:text-red-300 dark:hover:bg-red-800"
                       : "bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-600 dark:text-gray-300 dark:hover:bg-gray-500"
@@ -163,35 +164,38 @@ export function ResponseCard({
               
               {/* Translation buttons */}
               {onTranslate && (
-                <div className="flex flex-wrap gap-1">
+                <div className="flex flex-wrap gap-1.5">
                   <button
+                    type="button"
                     onClick={() => onTranslate(messageId, 'en')}
                     className={cn(
-                      "text-xs px-2 py-1 rounded-full border",
+                      "min-h-[38px] sm:min-h-[32px] text-xs px-3 py-1 rounded-full border whitespace-nowrap",
                       currentLanguage === 'en' 
-                        ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300" 
+                        ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300 font-medium" 
                         : "bg-gray-100 border-gray-300 text-gray-700 dark:bg-gray-600 dark:border-gray-500 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-500"
                     )}
                   >
                     English
                   </button>
                   <button
+                    type="button"
                     onClick={() => onTranslate(messageId, 'hi')}
                     className={cn(
-                      "text-xs px-2 py-1 rounded-full border",
+                      "min-h-[38px] sm:min-h-[32px] text-xs px-3 py-1 rounded-full border whitespace-nowrap",
                       currentLanguage === 'hi' 
-                        ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300" 
+                        ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300 font-medium" 
                         : "bg-gray-100 border-gray-300 text-gray-700 dark:bg-gray-600 dark:border-gray-500 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-500"
                     )}
                   >
                     हिंदी
                   </button>
                   <button
+                    type="button"
                     onClick={() => onTranslate(messageId, 'mr')}
                     className={cn(
-                      "text-xs px-2 py-1 rounded-full border",
+                      "min-h-[38px] sm:min-h-[32px] text-xs px-3 py-1 rounded-full border whitespace-nowrap",
                       currentLanguage === 'mr' 
-                        ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300" 
+                        ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300 font-medium" 
                         : "bg-gray-100 border-gray-300 text-gray-700 dark:bg-gray-600 dark:border-gray-500 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-500"
                     )}
                   >

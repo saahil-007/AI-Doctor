@@ -5,6 +5,7 @@ import { useState, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { Textarea } from "@/components/ui/textarea";
 import { useAutoResizeTextarea } from "@/hooks/use-auto-resize-textarea";
+import { useToast } from "@/hooks/use-toast";
 import { SpeechRecognition } from "@/lib/types";
 
 interface AIInputProps {
@@ -28,6 +29,7 @@ export function AIInput({
     minHeight,
     maxHeight,
   });
+  const { toast } = useToast();
   const [inputValue, setInputValue] = useState("");
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognition | null>(null);
@@ -42,15 +44,16 @@ export function AIInput({
   const startListening = () => {
     if (isListening) return;
 
-    // Check if SpeechRecognition is available
     const SpeechRecognitionConstructor = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     
     if (!SpeechRecognitionConstructor) {
-      alert("Speech recognition is not supported in your browser. Please try Chrome or Edge.");
+      toast({
+        title: "Voice input unavailable",
+        description: "Voice typing isn't supported in this mobile browser. You can use your keyboard's built-in mic instead.",
+      });
       return;
     }
 
-    // Initialize speech recognition
     recognitionRef.current = new SpeechRecognitionConstructor() as SpeechRecognition;
     recognitionRef.current.continuous = false;
     recognitionRef.current.interimResults = true;
@@ -98,21 +101,22 @@ export function AIInput({
   };
 
   return (
-    <div className={cn("w-full px-3 sm:px-4 py-3 sm:py-4", className)}>
+    <div className={cn("w-full px-3 sm:px-4 pt-2.5 sm:py-4 pb-safe", className)}>
       <div className="relative max-w-4xl w-full mx-auto">
         <Textarea
           id={id}
           placeholder={placeholder}
+          enterKeyHint="send"
           className={cn(
             "w-full bg-white dark:bg-gray-800 rounded-3xl pl-4 sm:pl-6",
-            inputValue ? "pr-24" : "pr-14",
+            inputValue ? "pr-28" : "pr-16",
             "placeholder:text-gray-400 dark:placeholder:text-gray-400",
             "border border-gray-300 dark:border-gray-600",
-            "text-gray-900 dark:text-white text-wrap text-sm sm:text-base",
+            "text-gray-900 dark:text-white text-wrap text-base",
             "overflow-y-auto resize-none",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:border-blue-500",
             "transition-[height] duration-100 ease-out",
-            "leading-[1.3] py-[14px] shadow-sm",
+            "leading-[1.35] py-[13px] shadow-sm",
             "min-h-[52px]",
             "[&::-webkit-resizer]:hidden"
           )}
@@ -135,9 +139,10 @@ export function AIInput({
           type="button"
           aria-label={isListening ? "Stop voice input" : "Start voice input"}
           className={cn(
-            "absolute top-1/2 -translate-y-1/2 rounded-xl p-2 transition-all duration-200 cursor-pointer",
-            "hover:bg-gray-200 dark:hover:bg-gray-600",
-            inputValue ? "right-14" : "right-3"
+            "absolute top-1/2 -translate-y-1/2 min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-all duration-200 cursor-pointer",
+            "hover:bg-gray-200 dark:hover:bg-gray-600 active:scale-95",
+            isListening && "bg-red-50 dark:bg-red-950/60",
+            inputValue ? "right-14" : "right-2"
           )}
           onClick={toggleListening}
         >
@@ -150,9 +155,10 @@ export function AIInput({
         <button
           onClick={handleReset}
           type="button"
+          aria-label="Send message"
           className={cn(
-            "absolute top-1/2 -translate-y-1/2 right-3",
-            "rounded-xl bg-blue-600 hover:bg-blue-700 py-2 px-2",
+            "absolute top-1/2 -translate-y-1/2 right-2",
+            "min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95",
             "transition-all duration-200",
             "shadow-md hover:shadow-lg",
             inputValue 

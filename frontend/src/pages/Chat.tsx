@@ -1167,10 +1167,53 @@ export default function Chat() {
     }
   };
 
+  const activeConvTitle =
+    conversations.find((c) => c.id === activeConversationId)?.title || "AI Doctor";
+
   return (
     <div className="flex flex-col md:flex-row bg-white dark:bg-gray-900 w-full h-[100dvh] overflow-hidden">
       <Sidebar open={open} setOpen={setOpen}>
-        <SidebarBody className="justify-between gap-4">
+        <SidebarBody
+          className="justify-between gap-4"
+          mobileTitle={activeConvTitle}
+          mobileHeaderRight={
+            <>
+              <button
+                type="button"
+                onClick={() => setShowLockerModal(true)}
+                aria-label={
+                  activeFamilyProfile
+                    ? `Family profile: ${activeFamilyProfile.name}`
+                    : "Open Family Health Locker"
+                }
+                className={cn(
+                  "min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl transition-colors active:scale-95",
+                  activeFamilyProfile
+                    ? "bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300"
+                    : "text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
+                )}
+              >
+                <Users className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowScannerModal(true)}
+                aria-label="Scan medicine strip"
+                className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors active:scale-95"
+              >
+                <Camera className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleNewChat}
+                aria-label="Start new chat"
+                className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors active:scale-95"
+              >
+                <RotateCcw className="h-5 w-5" />
+              </button>
+            </>
+          }
+        >
           <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
             <Logo open={open} />
             <div className="mt-5 flex flex-col gap-1 flex-shrink-0">
@@ -1201,14 +1244,14 @@ export default function Chat() {
       </Sidebar>
       
       <div className="flex flex-1 flex-col min-h-0 min-w-0 h-full bg-gray-50 dark:bg-gray-800">
-        {/* Mobile-first utility action bar */}
-        <div className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-6 border-b border-gray-200 dark:border-gray-700 bg-white/90 dark:bg-gray-900/90 backdrop-blur-sm">
-          <div className="flex flex-wrap items-center gap-2">
+        {/* Desktop utility action bar (on mobile these actions live inside the compact 52px top bar) */}
+        <div className="hidden md:flex flex-shrink-0 items-center justify-between gap-2 px-6 py-2.5 border-b border-gray-200 dark:border-gray-700 bg-white/90 dark:bg-gray-900/90 backdrop-blur-sm">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setShowLockerModal(true)}
               className={cn(
-                "min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border transition-colors",
+                "min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0",
                 activeFamilyProfile
                   ? "bg-blue-50 border-blue-300 text-blue-700 dark:bg-blue-950/50 dark:border-blue-700 dark:text-blue-200"
                   : "bg-gray-100 border-gray-200 text-gray-700 dark:bg-gray-800 dark:border-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700"
@@ -1225,19 +1268,19 @@ export default function Chat() {
             <button
               type="button"
               onClick={() => setShowScannerModal(true)}
-              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
+              className="min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors whitespace-nowrap shrink-0"
             >
               <Camera className="h-3.5 w-3.5" />
               <span>Scan Strip</span>
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
             {!skippedSignIn && <OptionalSignInPill onSkip={handleSkipSignIn} />}
             <button
               type="button"
               onClick={handleNewChat}
-              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+              className="min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-medium border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors whitespace-nowrap shrink-0"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>New Chat</span>
@@ -1245,42 +1288,74 @@ export default function Chat() {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 sm:p-6 md:p-8">
-          <div className="max-w-4xl mx-auto space-y-4 sm:space-y-6">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-3.5 sm:p-6 md:p-8">
+          <div className="max-w-4xl mx-auto space-y-3.5 sm:space-y-6">
+            {/* Mobile non-sticky contextual bar (active family profile & optional sign-in) */}
+            {(activeFamilyProfile || (!skippedSignIn && clerkEnabled && !isSignedIn)) && (
+              <div className="flex md:hidden items-center justify-between gap-2 overflow-x-auto no-scrollbar pb-1">
+                {activeFamilyProfile ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowLockerModal(true)}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border bg-blue-50 border-blue-200 text-blue-700 dark:bg-blue-950/50 dark:border-blue-800 dark:text-blue-200 whitespace-nowrap shrink-0"
+                  >
+                    <Users className="h-3.5 w-3.5" />
+                    <span>
+                      Profile: {activeFamilyProfile.name} ({activeFamilyProfile.age}y)
+                    </span>
+                  </button>
+                ) : (
+                  <span />
+                )}
+                {!skippedSignIn && <OptionalSignInPill onSkip={handleSkipSignIn} />}
+              </div>
+            )}
+
             {isLoadingThread ? (
               <div className="flex items-center justify-center gap-2 py-12 text-sm text-gray-500 dark:text-gray-400">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 <span>Loading consultation...</span>
               </div>
             ) : (
-            messages.map((message) => (
+            messages.map((message) => {
+              const hasActiveForm = Boolean(
+                message.formRequest && !message.formRequest.isSubmitted
+              );
+              return (
               <motion.div
                 key={message.id}
-                initial={{ opacity: 0, y: 20 }}
+                initial={{ opacity: 0, y: 16 }}
                 animate={{ opacity: 1, y: 0 }}
                 className={cn(
-                  "flex gap-2.5 sm:gap-3 min-w-0",
+                  "flex gap-2 sm:gap-3 min-w-0",
                   message.role === "user" ? "justify-end" : "justify-start"
                 )}
               >
                 {message.role === "assistant" && (
-                  <div className="h-8 w-8 sm:h-10 sm:w-10 rounded-full bg-blue-100 dark:bg-blue-900 flex items-center justify-center flex-shrink-0 mt-0.5">
+                  <div
+                    className={cn(
+                      "h-8 w-8 sm:h-10 sm:w-10 rounded-full bg-blue-100 dark:bg-blue-900 items-center justify-center flex-shrink-0 mt-0.5",
+                      hasActiveForm ? "hidden sm:flex" : "flex"
+                    )}
+                  >
                     <Bot className="h-4 w-4 sm:h-5 sm:w-5 text-blue-600 dark:text-blue-300" />
                   </div>
                 )}
                 <div
                   className={cn(
                     "rounded-2xl px-3.5 py-3 sm:px-5 sm:py-4 min-w-0 break-words shadow-sm",
-                    message.formRequest && !message.formRequest.isSubmitted
-                      ? "w-full max-w-[calc(100%-2.75rem)] sm:max-w-[85%]"
-                      : "max-w-[calc(100%-2.75rem)] sm:max-w-[80%]",
+                    hasActiveForm
+                      ? "w-full sm:max-w-[85%]"
+                      : message.role === "user"
+                      ? "max-w-[88%] sm:max-w-[80%]"
+                      : "max-w-[calc(100%-2.5rem)] sm:max-w-[80%]",
                     message.role === "user"
                       ? "bg-blue-600 text-white rounded-tr-none"
                       : "bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200 rounded-tl-none"
                   )}
                 >
                   {message.role === "assistant" ? (
-                    <div className="text-sm break-words">
+                    <div className="text-sm sm:text-[15px] leading-relaxed break-words">
                       {message.statusLabel && (
                         <div className="mb-2 inline-flex items-center gap-2 rounded-full bg-blue-50 dark:bg-blue-900/40 border border-blue-200 dark:border-blue-800 px-3 py-1 text-xs font-medium text-blue-700 dark:text-blue-200">
                           <Sparkles className="h-3.5 w-3.5 animate-pulse" />
@@ -1327,10 +1402,11 @@ export default function Chat() {
                       {/* Speaker and translation buttons for AI responses */}
                       <div className="mt-3 flex flex-wrap items-center gap-2">
                         <button
+                          type="button"
                           onClick={() => handleTextToSpeech(message.id, getDisplayContent(message))}
                           aria-label={speakingMessageId === message.id ? "Stop speaking" : "Listen to response"}
                           className={cn(
-                            "p-2 rounded-full flex-shrink-0",
+                            "min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-full flex-shrink-0 transition-colors active:scale-95",
                             speakingMessageId === message.id
                               ? "bg-red-100 text-red-600 hover:bg-red-200 dark:bg-red-900 dark:text-red-300 dark:hover:bg-red-800"
                               : "bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-600 dark:text-gray-300 dark:hover:bg-gray-500"
@@ -1345,35 +1421,38 @@ export default function Chat() {
                         {/* Translation buttons for AI responses */}
                         <div className="flex flex-wrap gap-1.5 sm:gap-2">
                           <button
+                            type="button"
                             onClick={() => translateMessage(message.id, 'en')}
                             className={cn(
-                              "text-xs px-2.5 py-1 rounded-full border",
+                              "min-h-[38px] sm:min-h-[32px] text-xs px-3 py-1.5 sm:py-1 rounded-full border whitespace-nowrap transition-colors",
                               message.currentLanguage === 'en' 
-                                ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300" 
+                                ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300 font-medium" 
                                 : "bg-gray-100 border-gray-300 text-gray-700 dark:bg-gray-600 dark:border-gray-500 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-500"
                             )}
                           >
                             English
                           </button>
                           <button
+                            type="button"
                             onClick={() => translateMessage(message.id, 'hi')}
                             disabled={translatingMessageId === message.id}
                             className={cn(
-                              "text-xs px-2.5 py-1 rounded-full border disabled:opacity-60",
+                              "min-h-[38px] sm:min-h-[32px] text-xs px-3 py-1.5 sm:py-1 rounded-full border whitespace-nowrap disabled:opacity-60 transition-colors",
                               message.currentLanguage === 'hi' 
-                                ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300" 
+                                ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300 font-medium" 
                                 : "bg-gray-100 border-gray-300 text-gray-700 dark:bg-gray-600 dark:border-gray-500 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-500"
                             )}
                           >
                             {translatingMessageId === message.id ? "..." : "हिंदी"}
                           </button>
                           <button
+                            type="button"
                             onClick={() => translateMessage(message.id, 'mr')}
                             disabled={translatingMessageId === message.id}
                             className={cn(
-                              "text-xs px-2.5 py-1 rounded-full border disabled:opacity-60",
+                              "min-h-[38px] sm:min-h-[32px] text-xs px-3 py-1.5 sm:py-1 rounded-full border whitespace-nowrap disabled:opacity-60 transition-colors",
                               message.currentLanguage === 'mr' 
-                                ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300" 
+                                ? "bg-blue-100 border-blue-500 text-blue-700 dark:bg-blue-900 dark:border-blue-700 dark:text-blue-300 font-medium" 
                                 : "bg-gray-100 border-gray-300 text-gray-700 dark:bg-gray-600 dark:border-gray-500 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-500"
                             )}
                           >
@@ -1383,41 +1462,43 @@ export default function Chat() {
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-start gap-2 min-w-0">
-                      <p className="text-sm break-words min-w-0">{message.content}</p>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <p className="text-sm sm:text-[15px] leading-relaxed break-words min-w-0">{message.content}</p>
                       {/* Speaker button for user messages */}
                       <button
+                        type="button"
                         onClick={() => handleTextToSpeech(message.id, message.content)}
                         aria-label={speakingMessageId === message.id ? "Stop speaking" : "Listen to message"}
                         className={cn(
-                          "p-1.5 rounded-full flex-shrink-0 transition-colors",
+                          "min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full flex-shrink-0 transition-colors active:scale-95",
                           speakingMessageId === message.id
                             ? "bg-red-500/80 text-white hover:bg-red-500"
                             : "bg-blue-500/40 text-white hover:bg-blue-500/60"
                         )}
                       >
                         {speakingMessageId === message.id ? (
-                          <VolumeX className="h-3.5 w-3.5" />
+                          <VolumeX className="h-4 w-4" />
                         ) : (
-                          <Volume2 className="h-3.5 w-3.5" />
+                          <Volume2 className="h-4 w-4" />
                         )}
                       </button>
                     </div>
                   )}
                 </div>
               </motion.div>
-            ))
+              );
+            })
             )}
             {isLoading && !messages.some(m => m.isStreaming) && (
               <motion.div
-                initial={{ opacity: 0, y: 20 }}
+                initial={{ opacity: 0, y: 16 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="flex gap-2.5 sm:gap-3 justify-start"
+                className="flex gap-2 sm:gap-3 justify-start"
               >
                 <div className="h-8 w-8 sm:h-10 sm:w-10 rounded-full bg-blue-100 dark:bg-blue-900 flex items-center justify-center flex-shrink-0">
                   <Bot className="h-4 w-4 sm:h-5 sm:w-5 text-blue-600 dark:text-blue-300" />
                 </div>
-                <div className="rounded-2xl px-4 py-3 sm:px-5 sm:py-4 max-w-[calc(100%-2.75rem)] sm:max-w-[80%] bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200 rounded-tl-none shadow-sm">
+                <div className="rounded-2xl px-4 py-3 sm:px-5 sm:py-4 max-w-[calc(100%-2.5rem)] sm:max-w-[80%] bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200 rounded-tl-none shadow-sm">
                   {isMedicalConsultationLoading ? (
                     <div className="inline-flex items-center gap-2 text-sm text-blue-600 dark:text-blue-300 font-medium">
                       <Sparkles className="h-4 w-4 animate-pulse" />

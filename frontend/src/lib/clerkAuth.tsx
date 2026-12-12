@@ -137,14 +137,14 @@ export function SidebarAccountControl({ open }: { open: boolean }) {
       <SignInButton mode="modal">
         <button
           type="button"
-          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors shadow-xs"
+          className="w-full min-h-[44px] md:min-h-[36px] flex items-center justify-center md:justify-start gap-2.5 px-3 py-2 rounded-xl md:rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-sm md:text-xs font-semibold transition-all shadow-xs"
         >
           <LogIn className="h-4 w-4 flex-shrink-0" />
           {open && <span className="truncate">Sign in for cloud sync</span>}
         </button>
       </SignInButton>
       {open && (
-        <p className="px-1 text-[10px] text-gray-500 dark:text-gray-400 leading-snug">
+        <p className="px-1 text-[11px] md:text-[10px] text-gray-500 dark:text-gray-400 leading-snug">
           Optional — full features work in Guest Mode on this device.
         </p>
       )}
@@ -157,21 +157,21 @@ export function OptionalSignInPill({ onSkip }: { onSkip: () => void }) {
   if (!clerkEnabled || !isLoaded || isSignedIn) return null;
 
   return (
-    <div className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/40 pl-2.5 pr-1.5 py-1 text-xs text-blue-700 dark:text-blue-200">
+    <div className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/40 pl-3 pr-2 min-h-[38px] text-xs text-blue-700 dark:text-blue-200 whitespace-nowrap shrink-0">
       <SignInButton mode="modal">
         <button
           type="button"
-          className="font-semibold hover:underline inline-flex items-center gap-1"
+          className="font-semibold hover:underline inline-flex items-center gap-1 whitespace-nowrap"
         >
-          <LogIn className="h-3.5 w-3.5" />
-          <span>Sign in to sync</span>
+          <LogIn className="h-3.5 w-3.5 flex-shrink-0" />
+          <span>Sign in</span>
         </button>
       </SignInButton>
-      <span className="text-blue-300 dark:text-blue-700">·</span>
+      <span className="text-blue-300 dark:text-blue-700" aria-hidden="true">·</span>
       <button
         type="button"
         onClick={onSkip}
-        className="text-[11px] font-medium text-blue-600/80 dark:text-blue-300/80 hover:text-blue-800 dark:hover:text-white px-1 rounded"
+        className="text-xs font-medium text-blue-600/80 dark:text-blue-300/80 hover:text-blue-800 dark:hover:text-white px-1 py-1 rounded whitespace-nowrap"
       >
         Skip
       </button>

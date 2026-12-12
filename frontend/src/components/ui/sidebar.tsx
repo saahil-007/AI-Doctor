@@ -71,11 +71,24 @@ export const Sidebar = ({
   );
 };
 
-export const SidebarBody = (props: React.ComponentProps<typeof motion.div>) => {
+interface SidebarBodyProps extends React.ComponentProps<typeof motion.div> {
+  mobileTitle?: string;
+  mobileHeaderRight?: React.ReactNode;
+}
+
+export const SidebarBody = ({
+  mobileTitle,
+  mobileHeaderRight,
+  ...props
+}: SidebarBodyProps) => {
   return (
     <>
       <DesktopSidebar {...props} />
-      <MobileSidebar className={props.className}>
+      <MobileSidebar
+        className={props.className}
+        mobileTitle={mobileTitle}
+        mobileHeaderRight={mobileHeaderRight}
+      >
         {props.children as React.ReactNode}
       </MobileSidebar>
     </>
@@ -106,62 +119,88 @@ export const DesktopSidebar = ({
   );
 };
 
+interface MobileSidebarProps extends React.ComponentProps<"div"> {
+  mobileTitle?: string;
+  mobileHeaderRight?: React.ReactNode;
+}
+
 export const MobileSidebar = ({
   className,
   children,
+  mobileTitle = "AI Doctor",
+  mobileHeaderRight,
   ...props
-}: React.ComponentProps<"div">) => {
+}: MobileSidebarProps) => {
   const { open, setOpen } = useSidebar();
   return (
     <>
       <div
         className={cn(
-          "h-14 px-4 flex flex-row md:hidden items-center justify-between bg-white dark:bg-gray-800 w-full flex-shrink-0 border-b border-gray-200 dark:border-gray-700 shadow-sm z-30"
+          "min-h-[52px] pt-safe px-3 flex flex-row md:hidden items-center justify-between gap-2 bg-white/95 dark:bg-gray-900/95 backdrop-blur-md w-full flex-shrink-0 border-b border-gray-200 dark:border-gray-800 z-30"
         )}
         {...props}
       >
-        <div className="flex items-center gap-2">
-          <div className="h-7 w-7 bg-gradient-to-b from-blue-500 to-blue-700 rounded-lg flex-shrink-0" />
-          <span className="font-semibold text-base text-gray-800 dark:text-white">
-            AI Doctor
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            aria-label="Open menu and chat history"
+            onClick={() => setOpen(true)}
+            className="min-h-[44px] min-w-[44px] -ml-1.5 flex items-center justify-center rounded-xl text-gray-800 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-transform flex-shrink-0"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <div className="h-6 w-6 bg-gradient-to-b from-blue-500 to-blue-700 rounded-md flex-shrink-0" />
+          <span className="font-semibold text-sm text-gray-900 dark:text-white truncate">
+            {mobileTitle}
           </span>
         </div>
-        <button
-          type="button"
-          aria-label="Open menu"
-          onClick={() => setOpen(!open)}
-          className="p-2 -mr-2 rounded-lg text-gray-800 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700"
-        >
-          <Menu className="h-5 w-5" />
-        </button>
-        <AnimatePresence>
-          {open && (
-            <motion.div
-              initial={{ x: "-100%", opacity: 0 }}
-              animate={{ x: 0, opacity: 1 }}
-              exit={{ x: "-100%", opacity: 0 }}
+
+        {mobileHeaderRight && (
+          <div className="flex items-center gap-1 flex-shrink-0">
+            {mobileHeaderRight}
+          </div>
+        )}
+      </div>
+
+      <AnimatePresence>
+        {open && (
+          <div className="fixed inset-0 z-[100] md:hidden flex">
+            <motion.button
+              type="button"
+              aria-label="Close navigation drawer"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              onClick={() => setOpen(false)}
+              className="fixed inset-0 bg-black/50 backdrop-blur-[2px]"
+            />
+            <motion.aside
+              initial={{ x: "-100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "-100%" }}
               transition={{
-                duration: 0.3,
-                ease: "easeInOut",
+                duration: 0.24,
+                ease: [0.16, 1, 0.3, 1],
               }}
               className={cn(
-                "fixed h-full w-full inset-0 bg-white dark:bg-gray-900 p-6 sm:p-10 z-[100] flex flex-col justify-between shadow-xl",
+                "relative h-[100dvh] w-[86vw] max-w-[336px] bg-white dark:bg-gray-900 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] z-10 flex flex-col justify-between shadow-2xl border-r border-gray-200 dark:border-gray-800",
                 className
               )}
             >
               <button
                 type="button"
                 aria-label="Close menu"
-                className="absolute right-6 top-6 z-50 p-2 rounded-lg text-gray-800 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
+                className="absolute right-3 top-[max(0.75rem,env(safe-area-inset-top))] z-50 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-transform"
                 onClick={() => setOpen(false)}
               >
-                <X className="h-6 w-6" />
+                <X className="h-5 w-5" />
               </button>
               {children}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
     </>
   );
 };
@@ -184,7 +223,7 @@ export const SidebarLink = ({
         }
       }}
       className={cn(
-        "flex items-center justify-start gap-3 group/sidebar py-3 px-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors duration-200",
+        "flex items-center justify-start gap-3 group/sidebar min-h-[44px] py-2.5 px-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors duration-150",
         className
       )}
       {...props}

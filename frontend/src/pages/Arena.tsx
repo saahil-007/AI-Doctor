@@ -1,11 +1,14 @@
 import { useState, useRef, useEffect, useCallback } from "react";
+import { Link } from "react-router-dom";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
-import { LayoutDashboard, MessageSquare, Settings, LogOut, ArrowLeftRight, Volume2, VolumeX } from "lucide-react";
+import { LayoutDashboard, MessageSquare, ArrowLeftRight, Loader2 } from "lucide-react";
 import { motion } from "framer-motion";
 import { AIInput } from "@/components/ui/ai-input";
 import { ArenaColumn } from "@/components/arena/ArenaColumn";
 import { Switch } from "../components/ui/switch";
 import { Label } from "@/components/ui/label";
+import { SidebarAccountControl } from "@/lib/clerkAuth";
+import { cn } from "@/lib/utils";
 
 interface Message {
   id: string;
@@ -26,6 +29,7 @@ interface ModelState {
 export default function Arena() {
   const [open, setOpen] = useState(false);
   const [scrollSync, setScrollSync] = useState(false);
+  const [mobileActiveModel, setMobileActiveModel] = useState<"model1" | "model2" | "model3" | "all">("model1");
   // State to track which message is currently being spoken
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   // Ref to store available voices
@@ -501,82 +505,81 @@ export default function Arena() {
 
   const links = [
     {
-      label: "Dashboard",
+      label: "Home",
       href: "/",
       icon: (
         <LayoutDashboard className="text-foreground h-5 w-5 flex-shrink-0" />
       ),
     },
     {
-      label: "Chat",
+      label: "AI Chat",
       href: "/chat",
       icon: (
         <MessageSquare className="text-foreground h-5 w-5 flex-shrink-0" />
       ),
     },
     {
-      label: "Arena",
+      label: "Model Arena",
       href: "/arena",
       icon: (
         <ArrowLeftRight className="text-foreground h-5 w-5 flex-shrink-0" />
       ),
     },
-    {
-      label: "Settings",
-      href: "#",
-      icon: (
-        <Settings className="text-foreground h-5 w-5 flex-shrink-0" />
-      ),
-    },
-    {
-      label: "Logout",
-      href: "#",
-      icon: (
-        <LogOut className="text-foreground h-5 w-5 flex-shrink-0" />
-      ),
-    },
+  ];
+
+  const mobileTabs: Array<{
+    id: "model1" | "model2" | "model3" | "all";
+    label: string;
+    isLoading?: boolean;
+  }> = [
+    { id: "model1", label: "Gemini 2.5", isLoading: model1.isLoading },
+    { id: "model2", label: "GLM 4.5", isLoading: model2.isLoading },
+    { id: "model3", label: "GPT-3.5", isLoading: model3.isLoading },
+    { id: "all", label: "All" },
   ];
 
   return (
     <div className="flex flex-col md:flex-row h-[100dvh] w-full overflow-hidden bg-background">
       <Sidebar open={open} setOpen={setOpen}>
-        <SidebarBody className="justify-between gap-10">
+        <SidebarBody
+          className="justify-between gap-6"
+          mobileTitle="Model Arena"
+          mobileHeaderRight={
+            <Link
+              to="/chat"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-200 text-xs font-semibold whitespace-nowrap"
+            >
+              <MessageSquare className="h-4 w-4" />
+              <span>AI Chat</span>
+            </Link>
+          }
+        >
           <div className="flex flex-col flex-1 overflow-y-auto overflow-x-hidden">
-            <div className="mt-8 flex flex-col gap-2">
+            <div className="mt-8 md:mt-6 flex flex-col gap-1">
               {links.map((link, idx) => (
                 <SidebarLink key={idx} link={link} />
               ))}
             </div>
           </div>
-          <div>
-            <SidebarLink
-              link={{
-                label: "Dr. Vaani",
-                href: "#",
-                icon: (
-                  <div className="h-7 w-7 flex-shrink-0 rounded-full bg-primary flex items-center justify-center">
-                    <span className="text-primary-foreground text-xs font-bold">DV</span>
-                  </div>
-                ),
-              }}
-            />
+          <div className="pt-2 border-t border-gray-200 dark:border-gray-700 flex-shrink-0">
+            <SidebarAccountControl open={open} />
           </div>
         </SidebarBody>
       </Sidebar>
 
       <div className="flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden">
-        {/* Header with scroll sync toggle */}
+        {/* Desktop header with scroll sync toggle */}
         <motion.div 
-          initial={{ opacity: 0, y: -20 }}
+          initial={{ opacity: 0, y: -12 }}
           animate={{ opacity: 1, y: 0 }}
-          className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-4 border-b border-border bg-card/50 backdrop-blur-sm flex-shrink-0"
+          className="hidden md:flex items-center justify-between gap-3 px-6 py-4 border-b border-border bg-card/50 backdrop-blur-sm flex-shrink-0"
         >
           <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-foreground flex items-center gap-2">
-              <ArrowLeftRight className="h-5 w-5 sm:h-6 sm:w-6 text-primary" />
+            <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+              <ArrowLeftRight className="h-6 w-6 text-primary" />
               AI Doctor Arena
             </h1>
-            <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">Compare medical AI responses in real-time</p>
+            <p className="text-sm text-muted-foreground mt-0.5">Compare medical AI responses in real-time</p>
           </div>
           <div className="flex items-center gap-3 bg-muted/50 rounded-lg px-4 py-2">
             <Label htmlFor="scroll-sync" className="text-sm font-medium text-foreground cursor-pointer">
@@ -590,14 +593,41 @@ export default function Arena() {
           </div>
         </motion.div>
 
-        {/* Three-column layout with single scrollbar */}
+        {/* Mobile model tab switcher */}
+        <div className="flex md:hidden items-center gap-1 p-2 border-b border-border bg-card/80 backdrop-blur-sm flex-shrink-0">
+          {mobileTabs.map((tab) => {
+            const isSelected = mobileActiveModel === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setMobileActiveModel(tab.id)}
+                className={cn(
+                  "flex-1 min-h-[40px] px-2 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors whitespace-nowrap",
+                  isSelected
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "bg-muted/60 text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <span className="truncate">{tab.label}</span>
+                {tab.isLoading && (
+                  <Loader2 className="h-3 w-3 animate-spin flex-shrink-0" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Three-column layout on desktop; active tab or stacked compare on mobile */}
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 min-w-full">
-            <motion.div 
-              initial={{ opacity: 0, x: -20 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ delay: 0.1 }}
-              className="min-h-full"
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 min-w-full min-h-full">
+            <div
+              className={cn(
+                "min-h-full",
+                mobileActiveModel === "model1" || mobileActiveModel === "all"
+                  ? "block"
+                  : "hidden md:block"
+              )}
             >
               <ArenaColumn
                 model={model1}
@@ -607,12 +637,14 @@ export default function Arena() {
                 speakingMessageId={speakingMessageId}
                 onTranslate={(messageId, targetLanguage) => translateMessage(messageId, targetLanguage, 'model1')}
               />
-            </motion.div>
-            <motion.div 
-              initial={{ opacity: 0, x: -20 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ delay: 0.2 }}
-              className="min-h-full border-t md:border-t-0 md:border-l border-border"
+            </div>
+            <div
+              className={cn(
+                "min-h-full border-t md:border-t-0 md:border-l border-border",
+                mobileActiveModel === "model2" || mobileActiveModel === "all"
+                  ? "block"
+                  : "hidden md:block"
+              )}
             >
               <ArenaColumn
                 model={model2}
@@ -622,12 +654,14 @@ export default function Arena() {
                 speakingMessageId={speakingMessageId}
                 onTranslate={(messageId, targetLanguage) => translateMessage(messageId, targetLanguage, 'model2')}
               />
-            </motion.div>
-            <motion.div 
-              initial={{ opacity: 0, x: -20 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ delay: 0.3 }}
-              className="min-h-full border-t md:border-t-0 lg:border-l border-border"
+            </div>
+            <div
+              className={cn(
+                "min-h-full border-t md:border-t-0 lg:border-l border-border",
+                mobileActiveModel === "model3" || mobileActiveModel === "all"
+                  ? "block"
+                  : "hidden md:block"
+              )}
             >
               <ArenaColumn
                 model={model3}
@@ -637,23 +671,18 @@ export default function Arena() {
                 speakingMessageId={speakingMessageId}
                 onTranslate={(messageId, targetLanguage) => translateMessage(messageId, targetLanguage, 'model3')}
               />
-            </motion.div>
+            </div>
           </div>
         </div>
 
-        {/* AI Input with enhanced styling */}
-        <motion.div 
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.4 }}
-          className="flex-shrink-0 border-t border-border bg-gradient-to-b from-card/50 to-card backdrop-blur-sm shadow-lg"
-        >
+        {/* AI Input with mobile safe-area padding */}
+        <div className="flex-shrink-0 border-t border-border bg-gradient-to-b from-card/50 to-card backdrop-blur-sm shadow-lg">
           <AIInput
             placeholder="Ask a medical question to compare all AI models..."
             onSubmit={handleSendMessage}
             maxHeight={200}
           />
-        </motion.div>
+        </div>
       </div>
     </div>
   );

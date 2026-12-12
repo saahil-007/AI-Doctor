@@ -137,17 +137,23 @@ export function MedicineScannerModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4">
-      <div className="w-full sm:max-w-xl max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-3.5 border-b border-gray-200 dark:border-gray-700">
-          <div className="flex items-center gap-2">
-            <Pill className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-            <div>
-              <h2 className="text-base font-semibold text-gray-900 dark:text-white">
-                Medicine Strip Scanner & Generic Finder
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px] p-0 sm:p-4"
+    >
+      <div className="w-full sm:max-w-xl max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-gray-900 border-t sm:border border-gray-200 dark:border-gray-700 shadow-2xl overflow-hidden">
+        <div className="w-10 h-1.5 rounded-full bg-gray-300 dark:bg-gray-700 mx-auto mt-2.5 sm:hidden flex-shrink-0" />
+        <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-700">
+          <div className="flex items-center gap-2 min-w-0">
+            <Pill className="h-5 w-5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-gray-900 dark:text-white truncate">
+                Medicine Strip Scanner
               </h2>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
-                Find cheaper generic / Jan Aushadhi salts & allergy conflicts
+              <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                Find cheaper generic / Jan Aushadhi salts & allergy checks
               </p>
             </div>
           </div>
@@ -155,13 +161,13 @@ export function MedicineScannerModal({
             type="button"
             onClick={onClose}
             aria-label="Close scanner"
-            className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+            className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 flex-shrink-0"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="flex-1 overflow-y-auto p-4 pb-safe space-y-4">
           {/* Camera / Upload Controls */}
           <div className="grid grid-cols-2 gap-2.5">
             <input
@@ -183,7 +189,7 @@ export function MedicineScannerModal({
             <button
               type="button"
               onClick={() => cameraInputRef.current?.click()}
-              className="min-h-[46px] flex items-center justify-center gap-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-xs sm:text-sm font-semibold px-3 py-2.5"
+              className="min-h-[48px] flex items-center justify-center gap-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-sm font-semibold px-3 py-2.5 active:scale-[0.98] transition-transform"
             >
               <Camera className="h-4 w-4" />
               <span>Snap Photo</span>
@@ -192,10 +198,10 @@ export function MedicineScannerModal({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="min-h-[46px] flex items-center justify-center gap-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-gray-800 dark:text-gray-200 text-xs sm:text-sm font-semibold px-3 py-2.5"
+              className="min-h-[48px] flex items-center justify-center gap-2 rounded-xl border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 text-gray-800 dark:text-gray-200 text-sm font-semibold px-3 py-2.5 active:scale-[0.98] transition-transform"
             >
               <Upload className="h-4 w-4" />
-              <span>Upload Image</span>
+              <span>Upload</span>
             </button>
           </div>
 
@@ -213,7 +219,7 @@ export function MedicineScannerModal({
                     setPreviewUrl(null);
                     setImageBase64(null);
                   }}
-                  className="absolute top-2 right-2 p-1.5 rounded-full bg-black/60 text-white"
+                  className="absolute top-2 right-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full bg-black/60 text-white"
                   aria-label="Remove image"
                 >
                   <X className="h-4 w-4" />
@@ -223,7 +229,7 @@ export function MedicineScannerModal({
                 type="button"
                 disabled={isScanning}
                 onClick={() => runScan(false)}
-                className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-semibold py-2.5"
+                className="w-full min-h-[48px] flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 text-white text-sm font-semibold py-2.5 transition-all"
               >
                 {isScanning ? (
                   <>
@@ -253,13 +259,13 @@ export function MedicineScannerModal({
                   runScan(true);
                 }
               }}
-              className="flex-1 min-h-[42px] rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 text-sm text-gray-900 dark:text-white"
+              className="flex-1 min-w-0 min-h-[44px] rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 text-base sm:text-sm text-gray-900 dark:text-white"
             />
             <button
               type="button"
               disabled={isScanning}
               onClick={() => runScan(true)}
-              className="min-h-[42px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold flex items-center gap-1.5"
+              className="min-h-[44px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:opacity-50 text-white text-sm font-semibold flex items-center gap-1.5 flex-shrink-0 transition-all"
             >
               <Search className="h-4 w-4" />
               <span>Find</span>

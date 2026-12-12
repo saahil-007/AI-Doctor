@@ -7,6 +7,7 @@ import {
   FileText,
   PhoneCall,
   Printer,
+  Share2,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -175,6 +176,19 @@ export function RedFlagEscalationCard({
     }
   };
 
+  const handleShare = async () => {
+    const text = buildPlainSummary();
+    if (typeof navigator !== "undefined" && "share" in navigator) {
+      try {
+        await navigator.share({ title: labels.title, text });
+        return;
+      } catch {
+        // User cancelled or share unavailable — fall through to copy
+      }
+    }
+    await handleCopy();
+  };
+
   const remainingMs = timer ? timer.expiresAt - now : 0;
 
   return (
@@ -188,7 +202,7 @@ export function RedFlagEscalationCard({
         <button
           type="button"
           onClick={() => setShowHandoff(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-white dark:bg-gray-800 border border-rose-200 dark:border-rose-800 px-2.5 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-200 hover:bg-rose-100/60 dark:hover:bg-rose-900/40"
+          className="min-h-[40px] sm:min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-white dark:bg-gray-800 border border-rose-200 dark:border-rose-800 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-200 hover:bg-rose-100/60 dark:hover:bg-rose-900/40 whitespace-nowrap"
         >
           <FileText className="h-3.5 w-3.5" />
           <span>Doctor Handoff Card</span>
@@ -201,7 +215,7 @@ export function RedFlagEscalationCard({
           <button
             type="button"
             onClick={startTimer}
-            className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold px-3 py-1.5"
+            className="min-h-[42px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold px-3.5 py-2"
           >
             <Clock className="h-3.5 w-3.5" />
             <span>Start 48h Symptom Check-In</span>
@@ -214,21 +228,21 @@ export function RedFlagEscalationCard({
 
       {timer && timer.status === "active" && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white dark:bg-gray-900/70 border border-rose-200 dark:border-rose-800 px-3 py-2">
-          <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+          <div className="text-xs font-semibold text-rose-700 dark:text-rose-300 tabular-nums">
             ⏱ {formatRemaining(remainingMs)}
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => updateStatus("resolved")}
-              className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
+              className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
             >
               I&apos;m Better
             </button>
             <button
               type="button"
               onClick={() => updateStatus("worsened")}
-              className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-red-600 text-white"
+              className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 text-white"
             >
               Symptoms Worsened
             </button>
@@ -244,31 +258,31 @@ export function RedFlagEscalationCard({
       )}
 
       {timer?.status === "worsened" && (
-        <div className="rounded-lg bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-800 p-2.5 space-y-1.5 text-xs text-red-900 dark:text-red-200">
+        <div className="rounded-lg bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-800 p-3 space-y-2 text-xs text-red-900 dark:text-red-200">
           <div className="flex items-center gap-1.5 font-bold">
             <AlertOctagon className="h-4 w-4 flex-shrink-0" />
             <span>Please Seek Medical Care Promptly</span>
           </div>
-          <p className="text-[11px]">
+          <p className="text-[11px] leading-relaxed">
             If experiencing high fever, chest pain, breathing difficulty, or persistent vomiting, visit the nearest clinic or call emergency services immediately.
           </p>
           <div className="flex flex-wrap gap-2 pt-0.5">
             <a
               href="tel:112"
-              className="inline-flex items-center gap-1 rounded-md bg-red-600 text-white px-2.5 py-1 text-[11px] font-semibold"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-red-600 text-white px-3 py-1.5 text-xs font-semibold"
             >
-              <PhoneCall className="h-3 w-3" /> Call 112 (Emergency)
+              <PhoneCall className="h-3.5 w-3.5" /> Call 112 (Emergency)
             </a>
             <a
               href="tel:108"
-              className="inline-flex items-center gap-1 rounded-md bg-red-700 text-white px-2.5 py-1 text-[11px] font-semibold"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-red-700 text-white px-3 py-1.5 text-xs font-semibold"
             >
-              <PhoneCall className="h-3 w-3" /> Call 108 (Ambulance)
+              <PhoneCall className="h-3.5 w-3.5" /> Call 108 (Ambulance)
             </a>
             <button
               type="button"
               onClick={() => setShowHandoff(true)}
-              className="inline-flex items-center gap-1 rounded-md bg-white dark:bg-gray-900 border border-red-300 dark:border-red-700 px-2.5 py-1 text-[11px] font-semibold text-red-800 dark:text-red-200"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-white dark:bg-gray-900 border border-red-300 dark:border-red-700 px-3 py-1.5 text-xs font-semibold text-red-800 dark:text-red-200"
             >
               Open Doctor Handoff Card
             </button>
@@ -278,8 +292,14 @@ export function RedFlagEscalationCard({
 
       {/* Doctor Handoff Summary Modal */}
       {showHandoff && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4">
-          <div className="w-full sm:max-w-md max-h-[90dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 shadow-2xl overflow-hidden">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowHandoff(false);
+          }}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px] p-0 sm:p-4"
+        >
+          <div className="w-full sm:max-w-md max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-gray-900 border-t sm:border border-gray-200 dark:border-gray-700 shadow-2xl overflow-hidden">
+            <div className="w-10 h-1.5 rounded-full bg-gray-300 dark:bg-gray-700 mx-auto mt-2.5 sm:hidden flex-shrink-0" />
             <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-700">
               <div>
                 <h3 className="text-base font-bold text-gray-900 dark:text-white">
@@ -292,14 +312,14 @@ export function RedFlagEscalationCard({
               <button
                 type="button"
                 onClick={() => setShowHandoff(false)}
-                className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
+                className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800"
                 aria-label="Close summary"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="p-4 space-y-3 overflow-y-auto">
+            <div className="p-4 pb-safe space-y-3 overflow-y-auto">
               {/* Language Switcher */}
               <div className="flex gap-2">
                 {(["en", "hi", "mr"] as const).map((lang) => (
@@ -308,7 +328,7 @@ export function RedFlagEscalationCard({
                     type="button"
                     onClick={() => setHandoffLang(lang)}
                     className={cn(
-                      "px-3 py-1 rounded-full text-xs font-medium border",
+                      "min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-medium border",
                       handoffLang === lang
                         ? "bg-blue-600 text-white border-blue-600"
                         : "bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600"
@@ -378,22 +398,30 @@ export function RedFlagEscalationCard({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={handleCopy}
-                  className="min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold"
+                  className="min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold px-2"
                 >
-                  <Copy className="h-4 w-4" />
-                  <span>{copied ? "Copied!" : "Copy Summary"}</span>
+                  <Copy className="h-4 w-4 flex-shrink-0" />
+                  <span>{copied ? "Copied!" : "Copy"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  className="min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-200 text-xs sm:text-sm font-semibold px-2"
+                >
+                  <Share2 className="h-4 w-4 flex-shrink-0" />
+                  <span>Share</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="min-h-[42px] flex items-center justify-center gap-1.5 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 text-xs sm:text-sm font-semibold"
+                  className="min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 text-xs sm:text-sm font-semibold px-2"
                 >
-                  <Printer className="h-4 w-4" />
-                  <span>Print Card</span>
+                  <Printer className="h-4 w-4 flex-shrink-0" />
+                  <span>Print</span>
                 </button>
               </div>
             </div>

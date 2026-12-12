@@ -282,7 +282,7 @@ export function PatientDetailsForm({
             setAge(e.target.value);
             if (error) setError(null);
           }}
-          className="w-full min-h-[44px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          className="w-full min-h-[44px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 text-base sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
         />
         <div className="flex flex-wrap gap-1.5">
           {AGE_PRESETS.map((preset) => (
@@ -294,7 +294,7 @@ export function PatientDetailsForm({
                 if (error) setError(null);
               }}
               className={cn(
-                "px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors min-h-[34px]",
+                "px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors min-h-[40px] sm:min-h-[34px]",
                 age === preset.value
                   ? "bg-blue-600 text-white border-blue-600"
                   : "bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700"
@@ -351,7 +351,7 @@ export function PatientDetailsForm({
                 if (error) setError(null);
               }}
               className={cn(
-                "px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors min-h-[36px]",
+                "px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors min-h-[40px] sm:min-h-[36px]",
                 symptomsDuration.toLowerCase() === opt.toLowerCase()
                   ? "bg-blue-600 text-white border-blue-600"
                   : "bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700"
@@ -370,7 +370,7 @@ export function PatientDetailsForm({
             setSymptomsDuration(e.target.value);
             if (error) setError(null);
           }}
-          className="w-full min-h-[42px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          className="w-full min-h-[44px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 text-base sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
         />
       </div>
 
@@ -403,7 +403,7 @@ export function PatientDetailsForm({
                     type="button"
                     onClick={() => setAllergies(opt)}
                     className={cn(
-                      "px-2.5 py-1 rounded-lg text-xs border transition-colors min-h-[32px]",
+                      "px-3 py-1.5 rounded-lg text-xs border transition-colors min-h-[40px] sm:min-h-[32px]",
                       allergies === opt
                         ? "bg-blue-600 text-white border-blue-600"
                         : "bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600"
@@ -418,7 +418,7 @@ export function PatientDetailsForm({
                 placeholder="Other allergies (optional)"
                 value={allergies}
                 onChange={(e) => setAllergies(e.target.value)}
-                className="w-full min-h-[40px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-1.5 text-xs sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full min-h-[44px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 text-base sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
 
@@ -434,7 +434,7 @@ export function PatientDetailsForm({
                     type="button"
                     onClick={() => setChronicDiseases(opt)}
                     className={cn(
-                      "px-2.5 py-1 rounded-lg text-xs border transition-colors min-h-[32px]",
+                      "px-3 py-1.5 rounded-lg text-xs border transition-colors min-h-[40px] sm:min-h-[32px]",
                       chronicDiseases === opt
                         ? "bg-blue-600 text-white border-blue-600"
                         : "bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600"
@@ -449,7 +449,7 @@ export function PatientDetailsForm({
                 placeholder="Other chronic conditions (optional)"
                 value={chronicDiseases}
                 onChange={(e) => setChronicDiseases(e.target.value)}
-                className="w-full min-h-[40px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-1.5 text-xs sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full min-h-[44px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 text-base sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
 
@@ -465,7 +465,7 @@ export function PatientDetailsForm({
                     type="button"
                     onClick={() => setRecentHistory(opt)}
                     className={cn(
-                      "px-2.5 py-1 rounded-lg text-xs border transition-colors min-h-[32px]",
+                      "px-3 py-1.5 rounded-lg text-xs border transition-colors min-h-[40px] sm:min-h-[32px]",
                       recentHistory === opt
                         ? "bg-blue-600 text-white border-blue-600"
                         : "bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600"
@@ -480,7 +480,7 @@ export function PatientDetailsForm({
                 placeholder="Recent illness, surgery, or medications (optional)"
                 value={recentHistory}
                 onChange={(e) => setRecentHistory(e.target.value)}
-                className="w-full min-h-[40px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-1.5 text-xs sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full min-h-[44px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 text-base sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
 
@@ -496,7 +496,7 @@ export function PatientDetailsForm({
                     type="button"
                     onClick={() => setSymptomSpecs(opt)}
                     className={cn(
-                      "px-3 py-1 rounded-lg text-xs border transition-colors min-h-[32px]",
+                      "px-3 py-1.5 rounded-lg text-xs border transition-colors min-h-[40px] sm:min-h-[32px]",
                       symptomSpecs === opt
                         ? "bg-blue-600 text-white border-blue-600"
                         : "bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600"
@@ -511,7 +511,7 @@ export function PatientDetailsForm({
                 placeholder="Additional symptom details (e.g. fever 101°F, dry cough)"
                 value={symptomSpecs}
                 onChange={(e) => setSymptomSpecs(e.target.value)}
-                className="w-full min-h-[40px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-1.5 text-xs sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full min-h-[44px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 text-base sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
 
@@ -525,7 +525,7 @@ export function PatientDetailsForm({
                 placeholder="Any other relevant information..."
                 value={moreDetails}
                 onChange={(e) => setMoreDetails(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 text-xs sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
+                className="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 py-2 text-base sm:text-sm text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
               />
             </div>
           </div>
@@ -534,12 +534,12 @@ export function PatientDetailsForm({
 
       {onSaveFamilyProfile && (
         <div className="space-y-2 pt-1">
-          <label className="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
+          <label className="flex items-center gap-2.5 min-h-[40px] text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
             <input
               type="checkbox"
               checked={saveToLocker}
               onChange={(e) => setSaveToLocker(e.target.checked)}
-              className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
             />
             <span>Save details as a new Family Health Locker profile</span>
           </label>
@@ -549,7 +549,7 @@ export function PatientDetailsForm({
               placeholder="Profile name (e.g. Aarav, Mom, Self)"
               value={newProfileName}
               onChange={(e) => setNewProfileName(e.target.value)}
-              className="w-full min-h-[38px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 text-xs sm:text-sm text-gray-900 dark:text-white"
+              className="w-full min-h-[44px] rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 px-3 text-base sm:text-sm text-gray-900 dark:text-white"
             />
           )}
         </div>
