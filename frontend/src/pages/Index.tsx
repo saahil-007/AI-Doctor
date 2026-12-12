@@ -40,16 +40,17 @@ const Index = () => {
                 onClick={() => navigate("/chat")}
                 className="bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-600 hover:to-blue-700 text-white font-bold px-8 py-6 rounded-xl shadow-lg hover:shadow-cyan-500/25 transition-all duration-300 transform hover:scale-105"
               >
-                Get Started
+                Start Free — No Sign-Up
                 <ArrowRight className="ml-3 h-6 w-6" />
               </Button>
               
               <Button
                 size="lg"
                 variant="outline"
+                onClick={() => navigate("/arena")}
                 className="border-neutral-600 text-cyan-400 hover:bg-neutral-800 hover:text-cyan-300 hover:border-neutral-500 font-semibold px-8 py-6 rounded-xl transition-all duration-300"
               >
-                Learn More
+                Try Model Arena
               </Button>
             </div>
           </div>

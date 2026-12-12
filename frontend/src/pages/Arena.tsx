@@ -318,8 +318,7 @@ export default function Arena() {
         }
         
         // Call backend to stop speech (optional)
-        const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
-        const stopEndpoint = window.location.hostname === 'localhost' ? `${baseUrl}/stop-speech` : '/api/stop-speech';
+        const stopEndpoint = '/api/stop-speech';
         
         await fetch(stopEndpoint, {
           method: 'POST',
@@ -342,8 +341,7 @@ export default function Arena() {
           window.speechSynthesis.cancel();
         }
         
-        const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
-        const stopEndpoint = window.location.hostname === 'localhost' ? `${baseUrl}/stop-speech` : '/api/stop-speech';
+        const stopEndpoint = '/api/stop-speech';
         
         await fetch(stopEndpoint, {
           method: 'POST',
@@ -362,8 +360,7 @@ export default function Arena() {
 
     try {
       // First, get the speech data from the backend
-      const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
-      const ttsEndpoint = window.location.hostname === 'localhost' ? `${baseUrl}/text-to-speech` : '/api/text-to-speech';
+      const ttsEndpoint = '/api/text-to-speech';
       
       const response = await fetch(ttsEndpoint, {
         method: 'POST',
@@ -464,8 +461,7 @@ export default function Arena() {
     }
 
     try {
-      const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
-      const endpoint = window.location.hostname === 'localhost' ? `${baseUrl}/translate` : '/api/translate';
+      const endpoint = '/api/translate';
       
       const response = await fetch(endpoint, {
         method: 'POST',

@@ -65,13 +65,7 @@ export function MedicineScannerModal({
 
   if (!open) return null;
 
-  const getScanEndpoint = () => {
-    const baseUrl =
-      window.location.hostname === "localhost" ? "http://localhost:5000" : "";
-    return window.location.hostname === "localhost"
-      ? `${baseUrl}/scan-medicine`
-      : "/api/scan-medicine";
-  };
+  const getScanEndpoint = () => "/api/scan-medicine";
 
   const handleFileSelected = (file: File | undefined) => {
     if (!file) return;

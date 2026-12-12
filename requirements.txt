@@ -4,3 +4,5 @@ python-dotenv==1.0.0
 packaging>=20.0
 requests>=2.25.1
 flask-cors>=3.0.10
+psycopg2-binary>=2.9.9
+PyJWT[crypto]>=2.9.0

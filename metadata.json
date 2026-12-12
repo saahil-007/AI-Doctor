@@ -1,0 +1,8 @@
+{
+  "name": "AI Doctor",
+  "description": "AI-powered medical consultation assistant, medicine strip scanner, and model comparison arena.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

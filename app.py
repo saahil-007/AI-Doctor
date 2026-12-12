@@ -4,10 +4,12 @@ import re
 import json
 import urllib.request
 import urllib.parse
-from flask import Flask, request, jsonify, Response, send_from_directory, stream_with_context  # pyright: ignore[reportMissingImports]
+from flask import Flask, g, request, jsonify, Response, send_from_directory, stream_with_context  # pyright: ignore[reportMissingImports]
 from flask_cors import CORS  # pyright: ignore[reportMissingModuleSource]
 from dotenv import load_dotenv  # pyright: ignore[reportMissingImports]
 from collections import deque
+from auth import get_authenticated_user, is_auth_configured, require_auth
+import db as neon_db
 
 # Load environment variables FIRST, before any other operations
 load_dotenv()
@@ -1278,7 +1280,69 @@ def _build_medical_prompt(user_id, original_message):
     return prompt, medicine_names, medicine_safety
 
 
-def stream_medical_response(user_id, original_message, response_language, source_language):
+def _generate_conversation_title(seed_text):
+    """Generate a concise 3-5 word clinical chat title via Gemini with clean fallback."""
+    cleaned_seed = re.sub(r'\s+', ' ', str(seed_text or '')).strip()
+    if not cleaned_seed:
+        return "New Consultation"
+    fallback = (cleaned_seed[:47] + "...") if len(cleaned_seed) > 50 else cleaned_seed
+    if gemini_model is None:
+        return fallback
+    try:
+        prompt = (
+            "Create a very short, clear 3 to 5 word chat title summarizing this medical query. "
+            "Output ONLY the title with no quotes, numbering, markdown, or trailing punctuation.\n\n"
+            f"Query: {cleaned_seed[:300]}"
+        )
+        generate_content = getattr(gemini_model, 'generate_content')
+        resp = generate_content(prompt)
+        candidate = (resp.text if hasattr(resp, 'text') and resp.text else "").strip()
+        candidate = re.sub(r'^["\'\-\*#\s]+|["\'\.\!\?\s]+$', '', candidate)
+        if candidate and 2 <= len(candidate) <= 80:
+            return candidate
+    except Exception as exc:
+        logger.warning(f"Title generation fallback used: {exc}")
+    return fallback
+
+
+def _hydrate_context_from_neon(clerk_user_id, conversation_id, context_key):
+    """Load sliding-window messages and patient profile from Neon after serverless cold starts."""
+    if not (clerk_user_id and conversation_id and neon_db.is_db_configured()):
+        return None
+    try:
+        db_ctx = neon_db.get_recent_messages_for_context(clerk_user_id, conversation_id, limit=16)
+        if not db_ctx:
+            return None
+        if context_key not in chat_context:
+            initialize_user_context(context_key)
+        if len(chat_context[context_key]["chat_history"]) == 0 and db_ctx.get("messages"):
+            for item in db_ctx["messages"]:
+                chat_context[context_key]["chat_history"].append({
+                    "role": item["role"],
+                    "message": str(item["content"])[:2000],
+                })
+        if db_ctx.get("patient_profile"):
+            existing = chat_context[context_key].get("last_consultation_profile", {})
+            chat_context[context_key]["last_consultation_profile"] = {
+                **db_ctx["patient_profile"],
+                **existing,
+            }
+        return db_ctx
+    except Exception as exc:
+        logger.warning(f"Failed to hydrate context from Neon: {exc}")
+        return None
+
+
+def stream_medical_response(
+    user_id,
+    original_message,
+    response_language,
+    source_language,
+    clerk_user_id=None,
+    conversation_id=None,
+    consultation_details=None,
+    conversation_title=None,
+):
     """Stream the medical response as NDJSON chunks with status updates."""
     prompt, medicine_names, medicine_safety = _build_medical_prompt(user_id, original_message)
 
@@ -1320,7 +1384,42 @@ def stream_medical_response(user_id, original_message, response_language, source
             yield json.dumps({"event": "status", "label": "Translating full response..."}) + "\n"
             final_text = translate_full_text(cleaned_response, response_language)
 
-        yield json.dumps({"event": "done", "content": final_text, "medicines": medicine_names, "medicine_safety": medicine_safety}) + "\n"
+        saved_message_id = None
+        if clerk_user_id and conversation_id and neon_db.is_db_configured():
+            try:
+                saved = neon_db.add_message(
+                    clerk_user_id,
+                    conversation_id,
+                    "assistant",
+                    final_text,
+                    metadata={
+                        "medicines": medicine_names,
+                        "medicineSafety": medicine_safety,
+                        "isMedicalConsultation": True,
+                        "consultationSymptom": original_message,
+                        "consultationDetails": consultation_details or {},
+                        "currentLanguage": response_language,
+                    },
+                )
+                if saved:
+                    saved_message_id = saved["id"]
+            except Exception as db_err:
+                logger.error(f"Failed saving streamed assistant message to Neon: {db_err}")
+
+        done_payload = {
+            "event": "done",
+            "content": final_text,
+            "medicines": medicine_names,
+            "medicine_safety": medicine_safety,
+        }
+        if saved_message_id:
+            done_payload["message_id"] = saved_message_id
+        if conversation_id:
+            done_payload["conversation_id"] = conversation_id
+        if conversation_title:
+            done_payload["title"] = conversation_title
+
+        yield json.dumps(done_payload) + "\n"
 
     return Response(stream_with_context(generate()), mimetype='application/x-ndjson')
 
@@ -1328,9 +1427,26 @@ def stream_medical_response(user_id, original_message, response_language, source
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024  # Increase to 50MB limit for larger requests
 
-# Updated CORS configuration to allow requests from Vercel deployment
-# Allow all origins to simplify deployment across Vercel preview and production URLs
-CORS(app, origins="*", supports_credentials=False)
+# Configure CORS without wildcard on authenticated endpoints.
+# Same-origin Vercel deployments do not require cross-origin headers; set ALLOWED_ORIGINS if needed.
+_raw_origins = (os.getenv("ALLOWED_ORIGINS") or "").strip()
+_cors_origins = (
+    [o.strip() for o in _raw_origins.split(",") if o.strip()]
+    if _raw_origins
+    else [
+        "http://localhost:8080",
+        "http://localhost:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:8080",
+    ]
+)
+CORS(
+    app,
+    origins=_cors_origins,
+    allow_headers=["Content-Type", "Authorization", "Accept"],
+    methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    supports_credentials=False,
+)
 
 # Load system prompt
 SYSTEM_PROMPT = load_system_prompt()
@@ -1467,38 +1583,229 @@ def home():
     # Serve the React frontend index.html
     return send_from_directory('frontend/dist', 'index.html')
 
+@app.route('/conversations', methods=['GET'])
+@require_auth
+def list_user_conversations():
+    if not neon_db.is_db_configured():
+        return jsonify({"error": "Database is not configured"}), 503
+    try:
+        clerk_user_id = g.auth_user["user_id"]
+        search = request.args.get("q", "").strip()
+        limit = request.args.get("limit", 50, type=int)
+        conversations = neon_db.list_conversations(clerk_user_id, search=search, limit=limit)
+        return jsonify({"conversations": conversations})
+    except Exception as exc:
+        logger.error(f"Error listing conversations: {exc}")
+        return jsonify({"error": "Failed to load conversations"}), 500
+
+
+@app.route('/conversations', methods=['POST'])
+@require_auth
+def create_user_conversation():
+    if not neon_db.is_db_configured():
+        return jsonify({"error": "Database is not configured"}), 503
+    try:
+        clerk_user_id = g.auth_user["user_id"]
+        data = request.get_json(silent=True) or {}
+        title = str(data.get("title") or "New Consultation").strip()[:120]
+        patient_profile = data.get("patient_profile") if isinstance(data.get("patient_profile"), dict) else {}
+        conversation = neon_db.create_conversation(
+            clerk_user_id,
+            title=title,
+            patient_profile=patient_profile,
+        )
+        return jsonify({"conversation": conversation}), 201
+    except Exception as exc:
+        logger.error(f"Error creating conversation: {exc}")
+        return jsonify({"error": "Failed to create conversation"}), 500
+
+
+@app.route('/conversations/<conversation_id>', methods=['GET'])
+@require_auth
+def get_user_conversation(conversation_id):
+    if not neon_db.is_db_configured():
+        return jsonify({"error": "Database is not configured"}), 503
+    try:
+        clerk_user_id = g.auth_user["user_id"]
+        if not neon_db.validate_uuid(conversation_id):
+            return jsonify({"error": "Invalid conversation ID"}), 400
+        conversation = neon_db.get_conversation_with_messages(clerk_user_id, conversation_id)
+        if not conversation:
+            return jsonify({"error": "Conversation not found"}), 404
+        return jsonify({"conversation": conversation})
+    except Exception as exc:
+        logger.error(f"Error fetching conversation: {exc}")
+        return jsonify({"error": "Failed to fetch conversation"}), 500
+
+
+@app.route('/conversations/<conversation_id>', methods=['PATCH'])
+@require_auth
+def update_user_conversation(conversation_id):
+    if not neon_db.is_db_configured():
+        return jsonify({"error": "Database is not configured"}), 503
+    try:
+        clerk_user_id = g.auth_user["user_id"]
+        if not neon_db.validate_uuid(conversation_id):
+            return jsonify({"error": "Invalid conversation ID"}), 400
+        data = request.get_json(silent=True) or {}
+        title = data.get("title") if "title" in data else None
+        is_pinned = data.get("is_pinned") if "is_pinned" in data else None
+        patient_profile = data.get("patient_profile") if isinstance(data.get("patient_profile"), dict) else None
+        updated = neon_db.update_conversation(
+            clerk_user_id,
+            conversation_id,
+            title=title,
+            is_pinned=is_pinned,
+            patient_profile=patient_profile,
+        )
+        if not updated:
+            return jsonify({"error": "Conversation not found"}), 404
+        return jsonify({"conversation": updated})
+    except Exception as exc:
+        logger.error(f"Error updating conversation: {exc}")
+        return jsonify({"error": "Failed to update conversation"}), 500
+
+
+@app.route('/conversations/<conversation_id>', methods=['DELETE'])
+@require_auth
+def delete_user_conversation(conversation_id):
+    if not neon_db.is_db_configured():
+        return jsonify({"error": "Database is not configured"}), 503
+    try:
+        clerk_user_id = g.auth_user["user_id"]
+        if not neon_db.validate_uuid(conversation_id):
+            return jsonify({"error": "Invalid conversation ID"}), 400
+        deleted = neon_db.delete_conversation(clerk_user_id, conversation_id)
+        if not deleted:
+            return jsonify({"error": "Conversation not found"}), 404
+        return jsonify({"success": True})
+    except Exception as exc:
+        logger.error(f"Error deleting conversation: {exc}")
+        return jsonify({"error": "Failed to delete conversation"}), 500
+
+
+@app.route('/conversations/<conversation_id>/messages/<message_id>', methods=['PATCH'])
+@require_auth
+def patch_conversation_message(conversation_id, message_id):
+    """Persist client-side message metadata updates (e.g. cached translations or submitted form state)."""
+    if not neon_db.is_db_configured():
+        return jsonify({"error": "Database is not configured"}), 503
+    try:
+        clerk_user_id = g.auth_user["user_id"]
+        if not neon_db.validate_uuid(conversation_id) or not neon_db.validate_uuid(message_id):
+            return jsonify({"error": "Invalid identifier"}), 400
+        data = request.get_json(silent=True) or {}
+        metadata_patch = data.get("metadata")
+        if not isinstance(metadata_patch, dict):
+            return jsonify({"error": "metadata object is required"}), 400
+        allowed_keys = {"translatedContent", "currentLanguage", "formRequest"}
+        sanitized_patch = {k: v for k, v in metadata_patch.items() if k in allowed_keys}
+        if not sanitized_patch:
+            return jsonify({"error": "No valid metadata fields provided"}), 400
+        updated = neon_db.update_message_metadata(
+            clerk_user_id, conversation_id, message_id, sanitized_patch
+        )
+        if not updated:
+            return jsonify({"error": "Message not found"}), 404
+        return jsonify({"message": updated})
+    except Exception as exc:
+        logger.error(f"Error updating message metadata: {exc}")
+        return jsonify({"error": "Failed to update message"}), 500
+
+
 @app.route('/chat', methods=['POST'])
 def chat():
     try:
         # Get user message and language from request
-        data = request.get_json()
-        user_message = data.get('message', '') if data else ''
-        target_language = data.get('language', 'en') if data else 'en'
-        translate_to = data.get('translate_to', 'en') if data else 'en'
-        source_language = data.get('source_language', 'en') if data else 'en'
-        user_id = data.get('user_id', 'default_user') if data else 'default_user'
-        structured = bool(data.get('structured', False)) if data else False
-        stream = bool(data.get('stream', False)) if data else False
-        form_data = data.get('form_data', None) if data else None
-        client_history = data.get('chat_history', None) if data else None
-        client_profile = data.get('patient_profile', None) if data else None
+        data = request.get_json(silent=True) or {}
+        user_message = data.get('message', '')
+        target_language = data.get('language', 'en')
+        translate_to = data.get('translate_to', 'en')
+        source_language = data.get('source_language', 'en')
+        user_id = data.get('user_id', 'default_user')
+        structured = bool(data.get('structured', False))
+        stream = bool(data.get('stream', False))
+        form_data = data.get('form_data', None)
+        form_message_id = data.get('form_message_id', None)
+        client_history = data.get('chat_history', None)
+        client_profile = data.get('patient_profile', None)
+        raw_conversation_id = data.get('conversation_id', None)
+
+        # Optional Clerk authentication for Neon-backed persistent multi-chat threads
+        auth_user = get_authenticated_user()
+        clerk_user_id = auth_user["user_id"] if auth_user else None
+        conversation_id = None
+        conversation_title = None
+        persist_enabled = bool(clerk_user_id and neon_db.is_db_configured())
+
+        if persist_enabled:
+            if raw_conversation_id:
+                valid_conv = neon_db.validate_uuid(str(raw_conversation_id))
+                if not valid_conv:
+                    return jsonify({"error": "Invalid conversation_id"}), 400
+                db_ctx = _hydrate_context_from_neon(
+                    clerk_user_id, valid_conv, f"{clerk_user_id}:{valid_conv}"
+                )
+                if db_ctx is None:
+                    return jsonify({"error": "Conversation not found"}), 404
+                conversation_id = valid_conv
+                conversation_title = db_ctx.get("title")
+            else:
+                seed_for_title = str(data.get('original_symptom') or user_message or '').strip()
+                conversation_title = _generate_conversation_title(seed_for_title) if seed_for_title else "New Consultation"
+                created = neon_db.create_conversation(
+                    clerk_user_id,
+                    title=conversation_title,
+                    patient_profile=client_profile if isinstance(client_profile, dict) else {},
+                )
+                conversation_id = created["id"]
+                conversation_title = created["title"]
+            # Scope in-memory context key by verified Clerk user + conversation ID
+            user_id = f"{clerk_user_id}:{conversation_id}"
+
         sync_client_memory(user_id, client_history, client_profile)
-        
+
         # Log the translation parameters for debugging
         logger.info(f"Received translation parameters - target_language: {target_language}, translate_to: {translate_to}, source_language: {source_language}, structured: {structured}")
-        
+
         # For dynamic translation, we want to translate the AI response to the selected language
-        # translate_to is the language we want to translate the response to
         response_language = translate_to
-        
+
         if not user_message and not form_data:
             return jsonify({"error": "Message is required"}), 400
-        
+
+        def _save_assistant_reply(content, metadata=None):
+            if not (persist_enabled and conversation_id):
+                return None
+            try:
+                saved = neon_db.add_message(
+                    clerk_user_id,
+                    conversation_id,
+                    "assistant",
+                    content,
+                    metadata=metadata or {},
+                )
+                return saved["id"] if saved else None
+            except Exception as db_err:
+                logger.error(f"Failed saving assistant reply to Neon: {db_err}")
+                return None
+
+        def _attach_persistence_meta(payload, assistant_msg_id=None, user_msg_id=None):
+            if conversation_id:
+                payload["conversation_id"] = conversation_id
+            if conversation_title:
+                payload["title"] = conversation_title
+            if assistant_msg_id:
+                payload["message_id"] = assistant_msg_id
+            if user_msg_id:
+                payload["user_message_id"] = user_msg_id
+            return payload
+
         # Handle structured interactive form submission
         if structured and isinstance(form_data, dict):
             if user_id not in chat_context:
                 initialize_user_context(user_id)
-            
+
             # Populate all variables from the submitted form
             for var in REQUIRED_VARIABLES:
                 val = form_data.get(var, "")
@@ -1509,129 +1816,243 @@ def chat():
                     val_str = "None reported"
                 if val_str:
                     chat_context[user_id]["collected_variables"][var] = val_str
-            
+
             chat_context[user_id]["variables_collected"] = True
-            
+
             original_symptom = data.get('original_symptom', '') or user_message
             if original_symptom:
                 add_to_chat_history(user_id, "user", original_symptom)
-            
+
+            if persist_enabled and conversation_id:
+                try:
+                    neon_db.update_conversation(
+                        clerk_user_id,
+                        conversation_id,
+                        patient_profile=form_data,
+                    )
+                    if form_message_id and neon_db.validate_uuid(str(form_message_id)):
+                        neon_db.update_message_metadata(
+                            clerk_user_id,
+                            conversation_id,
+                            str(form_message_id),
+                            {
+                                "formRequest": {
+                                    "originalSymptom": original_symptom,
+                                    "isSubmitted": True,
+                                    "submittedValues": form_data,
+                                }
+                            },
+                        )
+                except Exception as db_err:
+                    logger.warning(f"Failed updating patient profile in Neon: {db_err}")
+
             if stream:
-                return stream_medical_response(user_id, original_symptom, response_language, source_language)
+                return stream_medical_response(
+                    user_id,
+                    original_symptom,
+                    response_language,
+                    source_language,
+                    clerk_user_id=clerk_user_id if persist_enabled else None,
+                    conversation_id=conversation_id,
+                    consultation_details=form_data,
+                    conversation_title=conversation_title,
+                )
 
             _, _, medicine_names, medicine_safety = _get_symptoms_and_medicines(user_id, original_symptom)
             medical_resp = provide_medical_response(user_id, original_symptom, response_language, source_language)
             response_text = medical_resp.get_data(as_text=True)
-            return jsonify({
+            assistant_msg_id = _save_assistant_reply(
+                response_text,
+                metadata={
+                    "medicines": medicine_names,
+                    "medicineSafety": medicine_safety,
+                    "isMedicalConsultation": True,
+                    "consultationSymptom": original_symptom,
+                    "consultationDetails": form_data,
+                    "currentLanguage": response_language,
+                },
+            )
+            return jsonify(_attach_persistence_meta({
                 "type": "medical_response",
                 "content": response_text,
                 "medicines": medicine_names,
-                "medicine_safety": medicine_safety
-            })
-        
+                "medicine_safety": medicine_safety,
+            }, assistant_msg_id=assistant_msg_id))
+
         # Store the original message for AI processing
         original_message = user_message
-        
+
+        # Persist user message to Neon & update title if still default
+        saved_user_msg_id = None
+        if persist_enabled and conversation_id:
+            try:
+                saved_u = neon_db.add_message(
+                    clerk_user_id,
+                    conversation_id,
+                    "user",
+                    original_message,
+                )
+                saved_user_msg_id = saved_u["id"] if saved_u else None
+                if conversation_title in (None, "", "New Consultation") and original_message.strip():
+                    new_title = _generate_conversation_title(original_message)
+                    updated_conv = neon_db.update_conversation(
+                        clerk_user_id, conversation_id, title=new_title
+                    )
+                    if updated_conv:
+                        conversation_title = updated_conv["title"]
+            except Exception as db_err:
+                logger.error(f"Failed saving user message to Neon: {db_err}")
+
         # Add user message to chat history
         add_to_chat_history(user_id, "user", user_message)
-        
+
         # Preprocess the message to English for better medical query detection
         processed_message = user_message
         if source_language != 'en':
             try:
-                # Translate to English for medical keyword detection
                 processed_message = translate_text(user_message, 'en')
                 logger.info(f"Preprocessed message from {source_language} to English: '{user_message}' -> '{processed_message}'")
             except Exception as preprocess_error:
                 logger.error(f"Preprocessing error: {str(preprocess_error)}")
-                # Continue with original message if preprocessing fails
                 processed_message = user_message
-        
+
         # Check if this is a simple greeting
         if is_simple_greeting(processed_message):
             greeting_response = "Hello! I'm Dr. Vaani, your caring AI health assistant. I'm here to help you with any health concerns with a gentle, nurturing approach. What would you like to discuss today? 😊"
-            # Add AI response to chat history
             add_to_chat_history(user_id, "assistant", greeting_response)
-            # Translate to target language if needed
             if response_language != 'en':
                 greeting_response = translate_text(greeting_response, response_language)
                 logger.info(f"Translated greeting to {response_language}: {greeting_response}")
+            assistant_msg_id = _save_assistant_reply(
+                greeting_response,
+                metadata={"currentLanguage": response_language},
+            )
             if structured:
-                return jsonify({"type": "text", "content": greeting_response})
+                return jsonify(_attach_persistence_meta(
+                    {"type": "text", "content": greeting_response},
+                    assistant_msg_id=assistant_msg_id,
+                    user_msg_id=saved_user_msg_id,
+                ))
             return Response(greeting_response, mimetype='text/plain')
-        
+
         # Check if this is a medical query
         if is_medical_query(processed_message):
-            # Extract variables using Gemini
             extracted_variables = extract_variables_with_gemini(user_id, processed_message)
             if extracted_variables:
-                # Collect extracted variables
                 for variable, value in extracted_variables.items():
                     collect_variable(user_id, variable, value)
-            
+
             if user_id not in chat_context:
                 initialize_user_context(user_id)
             collected = chat_context[user_id]["collected_variables"]
             required_vars = ["age", "gender", "symptoms_duration"]
             missing_required = [var for var in required_vars if var not in collected or not collected[var]]
             all_required_collected = len(missing_required) == 0
-            
+
             # For structured UI requests, return an interactive form when required details are missing
             if structured and not all_required_collected:
                 prompt_text = "To give you accurate medical guidance, please select or confirm your details below:"
                 if response_language != 'en':
                     prompt_text = translate_text(prompt_text, response_language)
-                return jsonify({
+                assistant_msg_id = _save_assistant_reply(
+                    prompt_text,
+                    metadata={
+                        "currentLanguage": response_language,
+                        "formRequest": {
+                            "originalSymptom": original_message,
+                            "extractedVariables": collected,
+                            "isSubmitted": False,
+                        },
+                    },
+                )
+                return jsonify(_attach_persistence_meta({
                     "type": "form_request",
                     "content": prompt_text,
                     "extracted_variables": collected,
                     "missing_required": missing_required,
-                    "original_symptom": original_message
-                })
-            
-            # Check if all required variables are collected after extraction
+                    "original_symptom": original_message,
+                }, assistant_msg_id=assistant_msg_id, user_msg_id=saved_user_msg_id))
+
             next_variable = get_next_uncollected_variable(user_id)
             if next_variable:
                 if all_required_collected:
-                    # All required variables collected, provide medical response
                     if stream:
-                        return stream_medical_response(user_id, original_message, response_language, source_language)
+                        return stream_medical_response(
+                            user_id,
+                            original_message,
+                            response_language,
+                            source_language,
+                            clerk_user_id=clerk_user_id if persist_enabled else None,
+                            conversation_id=conversation_id,
+                            consultation_details=collected,
+                            conversation_title=conversation_title,
+                        )
+                    _, _, medicine_names, medicine_safety = _get_symptoms_and_medicines(user_id, original_message)
                     medical_resp = provide_medical_response(user_id, original_message, response_language, source_language)
+                    response_text = medical_resp.get_data(as_text=True)
+                    assistant_msg_id = _save_assistant_reply(
+                        response_text,
+                        metadata={
+                            "medicines": medicine_names,
+                            "medicineSafety": medicine_safety,
+                            "isMedicalConsultation": True,
+                            "consultationSymptom": original_message,
+                            "consultationDetails": collected,
+                            "currentLanguage": response_language,
+                        },
+                    )
                     if structured:
-                        return jsonify({"type": "medical_response", "content": medical_resp.get_data(as_text=True)})
+                        return jsonify(_attach_persistence_meta({
+                            "type": "medical_response",
+                            "content": response_text,
+                            "medicines": medicine_names,
+                            "medicine_safety": medicine_safety,
+                        }, assistant_msg_id=assistant_msg_id, user_msg_id=saved_user_msg_id))
                     return medical_resp
                 else:
-                    # Try to generate a smart contextual response first
                     smart_response = generate_contextual_response_with_gemini(user_id, processed_message, extracted_variables)
-                    
-                    if smart_response:
-                        # Use the smart contextual response
-                        add_to_chat_history(user_id, "assistant", smart_response)
-                        # Translate to target language if needed
-                        if response_language != 'en':
-                            translated_response = translate_text(smart_response, response_language)
-                            return Response(translated_response, mimetype='text/plain')
-                        return Response(smart_response, mimetype='text/plain')
-                    else:
-                        # Fallback to the original variable question generation
-                        question = generate_variable_question_with_gemini(user_id, next_variable, processed_message)
-                        # Add AI response to chat history
-                        add_to_chat_history(user_id, "assistant", question)
-                        # Translate to target language if needed
-                        if response_language != 'en':
-                            translated_response = translate_text(question, response_language)
-                            return Response(translated_response, mimetype='text/plain')
-                        return Response(question, mimetype='text/plain')
+                    reply_text = smart_response or generate_variable_question_with_gemini(user_id, next_variable, processed_message)
+                    add_to_chat_history(user_id, "assistant", reply_text)
+                    if response_language != 'en':
+                        reply_text = translate_text(reply_text, response_language)
+                    _save_assistant_reply(reply_text, metadata={"currentLanguage": response_language})
+                    return Response(reply_text, mimetype='text/plain')
             else:
-                # All variables collected, provide medical response
                 if stream:
-                    return stream_medical_response(user_id, original_message, response_language, source_language)
+                    return stream_medical_response(
+                        user_id,
+                        original_message,
+                        response_language,
+                        source_language,
+                        clerk_user_id=clerk_user_id if persist_enabled else None,
+                        conversation_id=conversation_id,
+                        consultation_details=collected,
+                        conversation_title=conversation_title,
+                    )
+                _, _, medicine_names, medicine_safety = _get_symptoms_and_medicines(user_id, original_message)
                 medical_resp = provide_medical_response(user_id, original_message, response_language, source_language)
+                response_text = medical_resp.get_data(as_text=True)
+                assistant_msg_id = _save_assistant_reply(
+                    response_text,
+                    metadata={
+                        "medicines": medicine_names,
+                        "medicineSafety": medicine_safety,
+                        "isMedicalConsultation": True,
+                        "consultationSymptom": original_message,
+                        "consultationDetails": collected,
+                        "currentLanguage": response_language,
+                    },
+                )
                 if structured:
-                    return jsonify({"type": "medical_response", "content": medical_resp.get_data(as_text=True)})
+                    return jsonify(_attach_persistence_meta({
+                        "type": "medical_response",
+                        "content": response_text,
+                        "medicines": medicine_names,
+                        "medicine_safety": medicine_safety,
+                    }, assistant_msg_id=assistant_msg_id, user_msg_id=saved_user_msg_id))
                 return medical_resp
         else:
-            # Follow-up or general query: if we have persistent consultation memory in this chat, answer contextually with Gemini!
+            # Follow-up or general query: use persistent consultation memory in this chat
             has_memory = (
                 user_id in chat_context
                 and (
@@ -1661,10 +2082,18 @@ def chat():
             add_to_chat_history(user_id, "assistant", followup_reply)
             if response_language != 'en':
                 followup_reply = translate_full_text(followup_reply, response_language)
+            assistant_msg_id = _save_assistant_reply(
+                followup_reply,
+                metadata={"currentLanguage": response_language},
+            )
             if structured:
-                return jsonify({"type": "text", "content": followup_reply})
+                return jsonify(_attach_persistence_meta(
+                    {"type": "text", "content": followup_reply},
+                    assistant_msg_id=assistant_msg_id,
+                    user_msg_id=saved_user_msg_id,
+                ))
             return Response(followup_reply, mimetype='text/plain')
-    
+
     except Exception as e:
         logger.error(f"Error in chat endpoint: {str(e)}")
         return jsonify({"error": f"Chat service error: {str(e)}"}), 500
@@ -2181,16 +2610,13 @@ def get_contextual_medicine_suggestions(symptoms, relevant_medicines=None):
 # Health check endpoint
 @app.route('/health')
 def health_check():
-    """Health check endpoint to verify environment variables"""
-    import os
-    api_key = os.getenv("GOOGLE_API_KEY")
-    return {
+    """Health check endpoint exposing non-sensitive service readiness booleans."""
+    return jsonify({
         "status": "ok",
         "gemini_available": gemini_available,
-        "api_key_exists": api_key is not None,
-        "api_key_length": len(api_key) if api_key else 0,
-        "api_key_preview": api_key[:10] if api_key else None
-    }
+        "db_configured": neon_db.is_db_configured(),
+        "auth_configured": is_auth_configured(),
+    })
 
 # Vercel requires the app to be exported as `app`
 # Keep the if __name__ == '__main__' block for local testing

@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
+import { useNavigate, useParams } from "react-router-dom";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
-import { LayoutDashboard, MessageSquare, Settings, LogOut, Bot, Volume2, VolumeX, ArrowLeftRight, Sparkles, Camera, Users, RotateCcw } from "lucide-react";
+import { LayoutDashboard, MessageSquare, Settings, Bot, Volume2, VolumeX, ArrowLeftRight, Sparkles, Camera, Users, RotateCcw, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
 import { AIInput } from "@/components/ui/ai-input";
@@ -11,6 +12,26 @@ import { MedicineSafetyCard, MedicineSafetyItem } from "@/components/MedicineSaf
 import { RedFlagEscalationCard } from "@/components/RedFlagEscalationCard";
 import { FamilyLockerModal } from "@/components/FamilyLockerModal";
 import { MedicineScannerModal } from "@/components/MedicineScannerModal";
+import { ChatHistorySidebar } from "@/components/ChatHistorySidebar";
+import { OptionalSignInPill, SidebarAccountControl, useAppAuth } from "@/lib/clerkAuth";
+import {
+  ConversationSummary,
+  PersistedMessage,
+  deleteConversation,
+  getConversation,
+  isUuid,
+  listConversations,
+  patchMessageMetadata,
+  updateConversation,
+} from "@/lib/chatApi";
+import {
+  deleteGuestConversation,
+  generateLocalId,
+  getGuestConversation,
+  listGuestConversations,
+  updateGuestConversation,
+  upsertGuestConversation,
+} from "@/lib/guestChatStore";
 import {
   FamilyProfile,
   loadFamilyProfiles,
@@ -48,8 +69,6 @@ interface Message {
 }
 
 const SESSION_ID_KEY = "ai_doctor_session_id_v1";
-const CHAT_HISTORY_KEY = "ai_doctor_chat_history_v1";
-const CONSULTATION_CTX_KEY = "ai_doctor_consultation_ctx_v1";
 
 const DEFAULT_WELCOME_MESSAGE: Message = {
   id: "1",
@@ -70,29 +89,6 @@ function getOrCreateSessionId(): string {
   }
 }
 
-function loadSavedMessages(): Message[] {
-  try {
-    const raw = localStorage.getItem(CHAT_HISTORY_KEY);
-    if (!raw) return [DEFAULT_WELCOME_MESSAGE];
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.map((m: Message) => ({ ...m, isStreaming: false, statusLabel: undefined }));
-    }
-  } catch {
-    // Ignore parse error
-  }
-  return [DEFAULT_WELCOME_MESSAGE];
-}
-
-function loadSavedConsultationCtx(): Partial<PatientDetailsData> | null {
-  try {
-    const raw = localStorage.getItem(CONSULTATION_CTX_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
 const THINKING_LABELS = [
   "Thinking...",
   "Analyzing your symptoms...",
@@ -101,10 +97,72 @@ const THINKING_LABELS = [
   "Preparing your care plan...",
 ];
 
+const SKIP_SIGNIN_KEY = "ai_doctor_skipped_signin_v1";
+
+function toPersistedMessages(convId: string, items: Message[]): PersistedMessage[] {
+  const now = new Date().toISOString();
+  return items
+    .filter((m) => !m.isStreaming)
+    .map((m) => ({
+      id: m.id,
+      conversation_id: convId,
+      role: m.role,
+      content: m.content,
+      created_at: now,
+      metadata: {
+        currentLanguage: m.currentLanguage || "en",
+        translatedContent: m.translatedContent,
+        formRequest: m.formRequest,
+        medicines: m.medicines,
+        medicineSafety: m.medicineSafety,
+        isMedicalConsultation: m.isMedicalConsultation,
+        consultationSymptom: m.consultationSymptom,
+        consultationDetails: m.consultationDetails,
+      },
+    }));
+}
+
+function mapPersistedMessage(item: PersistedMessage): Message {
+  const meta = item.metadata || {};
+  return {
+    id: item.id,
+    role: item.role,
+    content: item.content,
+    currentLanguage: meta.currentLanguage || "en",
+    translatedContent: meta.translatedContent,
+    formRequest: meta.formRequest,
+    medicines: meta.medicines,
+    medicineSafety: meta.medicineSafety,
+    isMedicalConsultation: meta.isMedicalConsultation,
+    consultationSymptom: meta.consultationSymptom,
+    consultationDetails: meta.consultationDetails,
+  };
+}
+
 export default function Chat() {
+  const { conversationId: routeConversationId } = useParams<{ conversationId?: string }>();
+  const navigate = useNavigate();
+  const { clerkEnabled, isLoaded: isAuthLoaded, isSignedIn, getToken } = useAppAuth();
+
   const [sessionId, setSessionId] = useState<string>(() => getOrCreateSessionId());
-  const [messages, setMessages] = useState<Message[]>(() => loadSavedMessages());
-  const [consultationProfile, setConsultationProfile] = useState<Partial<PatientDetailsData> | null>(() => loadSavedConsultationCtx());
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(
+    routeConversationId || null
+  );
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [isLoadingConversations, setIsLoadingConversations] = useState(false);
+  const [isLoadingThread, setIsLoadingThread] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [skippedSignIn, setSkippedSignIn] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SKIP_SIGNIN_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const justCreatedConvIdRef = useRef<string | null>(null);
+
+  const [messages, setMessages] = useState<Message[]>([DEFAULT_WELCOME_MESSAGE]);
+  const [consultationProfile, setConsultationProfile] = useState<Partial<PatientDetailsData> | null>(null);
   const [familyProfiles, setFamilyProfiles] = useState<FamilyProfile[]>(() => loadFamilyProfiles());
   const [activeProfileId, setActiveProfileIdState] = useState<string | null>(() => getActiveProfileId());
   const [showLockerModal, setShowLockerModal] = useState(false);
@@ -142,27 +200,123 @@ export default function Chat() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
 
-  // Persist current chat messages & consultation profile in localStorage
-  useEffect(() => {
+  const handleSkipSignIn = () => {
+    setSkippedSignIn(true);
     try {
-      const toPersist = messages.filter((m) => !m.isStreaming);
-      localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(toPersist));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [messages]);
-
-  useEffect(() => {
-    try {
-      if (consultationProfile) {
-        localStorage.setItem(CONSULTATION_CTX_KEY, JSON.stringify(consultationProfile));
-      } else {
-        localStorage.removeItem(CONSULTATION_CTX_KEY);
-      }
+      localStorage.setItem(SKIP_SIGNIN_KEY, "true");
     } catch {
       // Ignore
     }
-  }, [consultationProfile]);
+  };
+
+  // Persist multi-chat guest threads locally when signed out / skipped sign-up
+  useEffect(() => {
+    if (!isAuthLoaded || isSignedIn || !activeConversationId) return;
+    if (messages.some((m) => m.isStreaming)) return;
+    const hasUserMessage = messages.some((m) => m.role === "user");
+    if (!hasUserMessage) return;
+
+    upsertGuestConversation(
+      activeConversationId,
+      toPersistedMessages(activeConversationId, messages),
+      consultationProfile
+    );
+    setConversations(listGuestConversations(searchQuery));
+  }, [isAuthLoaded, isSignedIn, activeConversationId, messages, consultationProfile, searchQuery]);
+
+  const refreshConversations = useCallback(
+    async (query?: string) => {
+      if (!isSignedIn) {
+        setConversations(listGuestConversations(query));
+        return;
+      }
+      setIsLoadingConversations(true);
+      try {
+        const items = await listConversations(getToken, query);
+        setConversations(items);
+      } catch (err) {
+        console.warn("Could not fetch conversations:", err);
+      } finally {
+        setIsLoadingConversations(false);
+      }
+    },
+    [isSignedIn, getToken]
+  );
+
+  // Load & search conversations (Neon when signed in, local guest store when signed out)
+  useEffect(() => {
+    if (!isAuthLoaded) return;
+    const timer = setTimeout(() => {
+      refreshConversations(searchQuery);
+    }, isSignedIn && searchQuery ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [isAuthLoaded, isSignedIn, searchQuery, refreshConversations]);
+
+  // Sync URL :conversationId with Neon (signed in) or local guest store (guest mode)
+  useEffect(() => {
+    if (!isAuthLoaded) return;
+
+    if (!routeConversationId) {
+      setActiveConversationId(null);
+      setMessages([DEFAULT_WELCOME_MESSAGE]);
+      setConsultationProfile(null);
+      return;
+    }
+
+    setActiveConversationId(routeConversationId);
+
+    if (justCreatedConvIdRef.current === routeConversationId) {
+      justCreatedConvIdRef.current = null;
+      return;
+    }
+
+    if (!isSignedIn) {
+      const localRecord = getGuestConversation(routeConversationId);
+      if (localRecord) {
+        const mapped = localRecord.messages.map(mapPersistedMessage);
+        setMessages(mapped.length > 0 ? mapped : [DEFAULT_WELCOME_MESSAGE]);
+        if (localRecord.patient_profile && Object.keys(localRecord.patient_profile).length > 0) {
+          setConsultationProfile(localRecord.patient_profile);
+        } else {
+          setConsultationProfile(null);
+        }
+      } else {
+        navigate("/chat", { replace: true });
+      }
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingThread(true);
+    getConversation(getToken, routeConversationId)
+      .then((record) => {
+        if (cancelled) return;
+        const mapped = record.messages.map(mapPersistedMessage);
+        setMessages(mapped.length > 0 ? mapped : [DEFAULT_WELCOME_MESSAGE]);
+        if (record.patient_profile && Object.keys(record.patient_profile).length > 0) {
+          setConsultationProfile(record.patient_profile);
+        } else {
+          setConsultationProfile(null);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error("Failed to load conversation:", err);
+        toast({
+          title: "Conversation unavailable",
+          description: "Starting a fresh consultation instead.",
+          variant: "destructive",
+        });
+        navigate("/chat", { replace: true });
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingThread(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [routeConversationId, isAuthLoaded, isSignedIn, getToken, navigate, toast]);
 
   const activeFamilyProfile = familyProfiles.find((p) => p.id === activeProfileId) || null;
 
@@ -187,17 +341,134 @@ export default function Chat() {
 
   const handleNewChat = () => {
     const newId = `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    try {
-      localStorage.setItem(SESSION_ID_KEY, newId);
-      localStorage.removeItem(CHAT_HISTORY_KEY);
-      localStorage.removeItem(CONSULTATION_CTX_KEY);
-    } catch {
-      // Ignore
-    }
     setSessionId(newId);
+    setActiveConversationId(null);
     setMessages([DEFAULT_WELCOME_MESSAGE]);
     setConsultationProfile(null);
+    if (routeConversationId) {
+      navigate("/chat");
+    }
+    if (window.innerWidth < 768) {
+      setOpen(false);
+    }
   };
+
+  const handleSelectConversation = (id: string) => {
+    if (id === activeConversationId) {
+      if (window.innerWidth < 768) setOpen(false);
+      return;
+    }
+    navigate(`/chat/${id}`);
+    if (window.innerWidth < 768) {
+      setOpen(false);
+    }
+  };
+
+  const handleRenameConversation = async (id: string, newTitle: string) => {
+    if (!isSignedIn) {
+      updateGuestConversation(id, { title: newTitle });
+      setConversations(listGuestConversations(searchQuery));
+      return;
+    }
+    try {
+      const updated = await updateConversation(getToken, id, { title: newTitle });
+      setConversations((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, title: updated.title } : c))
+      );
+    } catch {
+      toast({
+        title: "Rename failed",
+        description: "Could not rename this conversation.",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleTogglePinConversation = async (id: string, isPinned: boolean) => {
+    if (!isSignedIn) {
+      updateGuestConversation(id, { is_pinned: isPinned });
+      setConversations(listGuestConversations(searchQuery));
+      return;
+    }
+    try {
+      await updateConversation(getToken, id, { is_pinned: isPinned });
+      await refreshConversations(searchQuery);
+    } catch {
+      toast({
+        title: "Update failed",
+        description: "Could not update pin status.",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleDeleteConversation = async (id: string) => {
+    if (!isSignedIn) {
+      deleteGuestConversation(id);
+      setConversations(listGuestConversations(searchQuery));
+      if (activeConversationId === id) {
+        setActiveConversationId(null);
+        setMessages([DEFAULT_WELCOME_MESSAGE]);
+        setConsultationProfile(null);
+        navigate("/chat", { replace: true });
+      }
+      return;
+    }
+    try {
+      await deleteConversation(getToken, id);
+      setConversations((prev) => prev.filter((c) => c.id !== id));
+      if (activeConversationId === id) {
+        setActiveConversationId(null);
+        setMessages([DEFAULT_WELCOME_MESSAGE]);
+        setConsultationProfile(null);
+        navigate("/chat", { replace: true });
+      }
+    } catch {
+      toast({
+        title: "Delete failed",
+        description: "Could not delete this conversation.",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const syncConversationFromResponse = useCallback(
+    (newConvId?: string, newTitle?: string) => {
+      if (!isSignedIn || !newConvId) return;
+      if (newConvId !== activeConversationId) {
+        justCreatedConvIdRef.current = newConvId;
+        setActiveConversationId(newConvId);
+        navigate(`/chat/${newConvId}`, { replace: true });
+      }
+      setConversations((prev) => {
+        const exists = prev.some((c) => c.id === newConvId);
+        const nowIso = new Date().toISOString();
+        if (exists) {
+          return prev
+            .map((c) =>
+              c.id === newConvId
+                ? { ...c, title: newTitle || c.title, updated_at: nowIso }
+                : c
+            )
+            .sort((a, b) => {
+              if (a.is_pinned !== b.is_pinned) return a.is_pinned ? -1 : 1;
+              return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
+            });
+        }
+        return [
+          {
+            id: newConvId,
+            title: newTitle || "New Consultation",
+            is_pinned: false,
+            created_at: nowIso,
+            updated_at: nowIso,
+          },
+          ...prev,
+        ];
+      });
+    },
+    [isSignedIn, activeConversationId, navigate]
+  );
 
   const getEffectivePatientProfile = (): Partial<PatientDetailsData> | undefined => {
     if (consultationProfile) return consultationProfile;
@@ -264,8 +535,7 @@ export default function Chat() {
       "Hello! I'm Dr. Vaani, your caring AI health assistant."
     ];
     
-    const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
-    const ttsEndpoint = window.location.hostname === 'localhost' ? `${baseUrl}/text-to-speech` : '/api/text-to-speech';
+    const ttsEndpoint = '/api/text-to-speech';
     
     for (const phrase of commonPhrases) {
       try {
@@ -329,19 +599,9 @@ export default function Chat() {
         <Settings className="text-gray-600 dark:text-gray-300 h-5 w-5 flex-shrink-0" />
       ),
     },
-    {
-      label: "Logout",
-      href: "/",
-      icon: (
-        <LogOut className="text-gray-600 dark:text-gray-300 h-5 w-5 flex-shrink-0" />
-      ),
-    },
   ];
 
-  const getChatEndpoint = () => {
-    const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
-    return window.location.hostname === 'localhost' ? `${baseUrl}/chat` : '/api/chat';
-  };
+  const getChatEndpoint = () => '/api/chat';
 
   const consumeNdjsonStream = async (
     response: Response,
@@ -420,11 +680,16 @@ export default function Chat() {
           } else if (evt.event === "done") {
             const finalContent = evt.content || accumulatedText;
             const detectedLanguage = detectLanguage(finalContent);
+            const persistedMsgId = evt.message_id || streamingMsgId;
+            if (evt.conversation_id) {
+              syncConversationFromResponse(evt.conversation_id, evt.title);
+            }
             setMessages(prev =>
               prev.map(msg =>
                 msg.id === streamingMsgId
                   ? {
                       ...msg,
+                      id: persistedMsgId,
                       content: finalContent,
                       currentLanguage: detectedLanguage,
                       isStreaming: false,
@@ -459,6 +724,15 @@ export default function Chat() {
   const handleSubmit = async (value: string, extraMedicines?: string[]) => {
     if (!value.trim() || isLoading) return;
 
+    // In guest mode, ensure a local conversation thread exists immediately for full multi-chat history
+    let effectiveConvId = activeConversationId;
+    if (!isSignedIn && !effectiveConvId) {
+      effectiveConvId = generateLocalId();
+      justCreatedConvIdRef.current = effectiveConvId;
+      setActiveConversationId(effectiveConvId);
+      navigate(`/chat/${effectiveConvId}`, { replace: true });
+    }
+
     const newMessage: Message = {
       id: Date.now().toString(),
       role: "user",
@@ -476,16 +750,19 @@ export default function Chat() {
 
     try {
       const endpoint = getChatEndpoint();
-      
+      const token = isSignedIn ? await getToken() : null;
+
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/json, application/x-ndjson',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           message: value,
-          user_id: sessionId,
+          user_id: effectiveConvId || sessionId,
+          ...(isSignedIn && effectiveConvId ? { conversation_id: effectiveConvId } : {}),
           chat_history: historyPayload,
           patient_profile: getEffectivePatientProfile(),
           language: 'en',
@@ -511,8 +788,12 @@ export default function Chat() {
         const responseText = data.content || '';
         const detectedLanguage = detectLanguage(responseText);
 
+        if (data.conversation_id) {
+          syncConversationFromResponse(data.conversation_id, data.title);
+        }
+
         const aiResponse: Message = {
-          id: (Date.now() + 1).toString(),
+          id: data.message_id || (Date.now() + 1).toString(),
           role: "assistant",
           content: responseText,
           currentLanguage: detectedLanguage,
@@ -595,16 +876,20 @@ export default function Chat() {
 
     try {
       const endpoint = getChatEndpoint();
+      const token = isSignedIn ? await getToken() : null;
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Accept': 'application/x-ndjson, application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           message: originalSymptom,
           original_symptom: originalSymptom,
-          user_id: sessionId,
+          user_id: activeConversationId || sessionId,
+          ...(isSignedIn && activeConversationId ? { conversation_id: activeConversationId } : {}),
+          ...(isSignedIn && isUuid(messageId) ? { form_message_id: messageId } : {}),
           chat_history: historyPayload,
           patient_profile: formData,
           structured: true,
@@ -631,8 +916,12 @@ export default function Chat() {
         const responseText = data.content || '';
         const detectedLanguage = detectLanguage(responseText);
 
+        if (data.conversation_id) {
+          syncConversationFromResponse(data.conversation_id, data.title);
+        }
+
         const aiResponse: Message = {
-          id: (Date.now() + 1).toString(),
+          id: data.message_id || (Date.now() + 1).toString(),
           role: "assistant",
           content: responseText,
           currentLanguage: detectedLanguage,
@@ -679,8 +968,7 @@ export default function Chat() {
 
     setTranslatingMessageId(messageId);
     try {
-      const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
-      const endpoint = window.location.hostname === 'localhost' ? `${baseUrl}/translate` : '/api/translate';
+      const endpoint = '/api/translate';
       
       const response = await fetch(endpoint, {
         method: 'POST',
@@ -702,16 +990,27 @@ export default function Chat() {
       const translatedText = data.translated_text;
 
       // Update message with translated content
+      const updatedTranslations = {
+        ...message.translatedContent,
+        [targetLanguage]: translatedText
+      };
       const updatedMessages = [...messages];
       updatedMessages[messageIndex] = {
         ...message,
-        translatedContent: {
-          ...message.translatedContent,
-          [targetLanguage]: translatedText
-        },
+        translatedContent: updatedTranslations,
         currentLanguage: targetLanguage
       };
       setMessages(updatedMessages);
+
+      // Persist cached translation to Neon in background when signed in
+      if (isSignedIn && activeConversationId && isUuid(messageId)) {
+        patchMessageMetadata(getToken, activeConversationId, messageId, {
+          translatedContent: updatedTranslations,
+          currentLanguage: targetLanguage,
+        }).catch(() => {
+          // Non-blocking background persistence
+        });
+      }
     } catch (error) {
       console.error("Error translating message:", error);
       toast({
@@ -768,8 +1067,7 @@ export default function Chat() {
         }
         
         // Call backend to stop speech (optional)
-        const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
-        const stopEndpoint = window.location.hostname === 'localhost' ? `${baseUrl}/stop-speech` : '/api/stop-speech';
+        const stopEndpoint = '/api/stop-speech';
         
         await fetch(stopEndpoint, {
           method: 'POST',
@@ -792,8 +1090,7 @@ export default function Chat() {
           window.speechSynthesis.cancel();
         }
         
-        const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
-        const stopEndpoint = window.location.hostname === 'localhost' ? `${baseUrl}/stop-speech` : '/api/stop-speech';
+        const stopEndpoint = '/api/stop-speech';
         
         await fetch(stopEndpoint, {
           method: 'POST',
@@ -812,8 +1109,7 @@ export default function Chat() {
 
     try {
       // First, get the speech data from the backend
-      const baseUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '';
-      const ttsEndpoint = window.location.hostname === 'localhost' ? `${baseUrl}/text-to-speech` : '/api/text-to-speech';
+      const ttsEndpoint = '/api/text-to-speech';
       
       const response = await fetch(ttsEndpoint, {
         method: 'POST',
@@ -874,27 +1170,32 @@ export default function Chat() {
   return (
     <div className="flex flex-col md:flex-row bg-white dark:bg-gray-900 w-full h-[100dvh] overflow-hidden">
       <Sidebar open={open} setOpen={setOpen}>
-        <SidebarBody className="justify-between gap-10">
-          <div className="flex flex-col flex-1 overflow-y-auto overflow-x-hidden">
+        <SidebarBody className="justify-between gap-4">
+          <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
             <Logo open={open} />
-            <div className="mt-8 flex flex-col gap-2">
+            <div className="mt-5 flex flex-col gap-1 flex-shrink-0">
               {links.map((link, idx) => (
                 <SidebarLink key={idx} link={link} />
               ))}
             </div>
-          </div>
-          <div>
-            <SidebarLink
-              link={{
-                label: "AI Doctor",
-                href: "/chat",
-                icon: (
-                  <div className="h-8 w-8 flex-shrink-0 rounded-full bg-blue-600 flex items-center justify-center">
-                    <Bot className="h-5 w-5 text-white" />
-                  </div>
-                ),
-              }}
+            <ChatHistorySidebar
+              open={open}
+              isSignedIn={isSignedIn}
+              clerkEnabled={clerkEnabled}
+              isLoading={isLoadingConversations}
+              conversations={conversations}
+              activeConversationId={activeConversationId}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              onNewChat={handleNewChat}
+              onSelectConversation={handleSelectConversation}
+              onRenameConversation={handleRenameConversation}
+              onTogglePinConversation={handleTogglePinConversation}
+              onDeleteConversation={handleDeleteConversation}
             />
+          </div>
+          <div className="pt-2 border-t border-gray-200 dark:border-gray-700 flex-shrink-0">
+            <SidebarAccountControl open={open} />
           </div>
         </SidebarBody>
       </Sidebar>
@@ -931,19 +1232,28 @@ export default function Chat() {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleNewChat}
-            className="min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>New Chat</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {!skippedSignIn && <OptionalSignInPill onSkip={handleSkipSignIn} />}
+            <button
+              type="button"
+              onClick={handleNewChat}
+              className="min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>New Chat</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 sm:p-6 md:p-8">
           <div className="max-w-4xl mx-auto space-y-4 sm:space-y-6">
-            {messages.map((message) => (
+            {isLoadingThread ? (
+              <div className="flex items-center justify-center gap-2 py-12 text-sm text-gray-500 dark:text-gray-400">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Loading consultation...</span>
+              </div>
+            ) : (
+            messages.map((message) => (
               <motion.div
                 key={message.id}
                 initial={{ opacity: 0, y: 20 }}
@@ -1096,7 +1406,8 @@ export default function Chat() {
                   )}
                 </div>
               </motion.div>
-            ))}
+            ))
+            )}
             {isLoading && !messages.some(m => m.isStreaming) && (
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
