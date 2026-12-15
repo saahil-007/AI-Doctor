@@ -58,7 +58,7 @@ const Index = () => {
                 onClick={() => navigate("/arena")}
                 className="w-full sm:w-auto min-h-[54px] border-neutral-600 text-cyan-400 hover:bg-neutral-800 hover:text-cyan-300 hover:border-neutral-500 active:scale-[0.98] font-semibold px-6 py-4 rounded-xl transition-all duration-200 whitespace-nowrap"
               >
-                Try Model Arena
+                Model Arena (In Dev)
               </Button>
             </div>
           </div>
