@@ -33,7 +33,7 @@ const Index = () => {
               powered by advanced artificial intelligence.
             </p>
 
-            <div className="flex flex-col sm:flex-row gap-3.5 sm:gap-5">
+            <div className="flex flex-col sm:flex-row flex-wrap gap-3.5 sm:gap-4">
               <Button
                 size="lg"
                 onClick={() => navigate("/chat")}
@@ -42,12 +42,21 @@ const Index = () => {
                 Start Free — No Sign-Up
                 <ArrowRight className="ml-2.5 h-5 w-5 flex-shrink-0" />
               </Button>
+
+              <Button
+                size="lg"
+                variant="outline"
+                onClick={() => navigate("/scanner")}
+                className="w-full sm:w-auto min-h-[54px] border-emerald-500/60 text-emerald-300 hover:bg-emerald-950/60 hover:text-emerald-200 hover:border-emerald-400 active:scale-[0.98] font-semibold px-6 py-4 rounded-xl transition-all duration-200 whitespace-nowrap"
+              >
+                Scan Medicine Strip
+              </Button>
               
               <Button
                 size="lg"
                 variant="outline"
                 onClick={() => navigate("/arena")}
-                className="w-full sm:w-auto min-h-[54px] border-neutral-600 text-cyan-400 hover:bg-neutral-800 hover:text-cyan-300 hover:border-neutral-500 active:scale-[0.98] font-semibold px-7 py-4 rounded-xl transition-all duration-200 whitespace-nowrap"
+                className="w-full sm:w-auto min-h-[54px] border-neutral-600 text-cyan-400 hover:bg-neutral-800 hover:text-cyan-300 hover:border-neutral-500 active:scale-[0.98] font-semibold px-6 py-4 rounded-xl transition-all duration-200 whitespace-nowrap"
               >
                 Try Model Arena
               </Button>

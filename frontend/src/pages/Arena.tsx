@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
-import { LayoutDashboard, MessageSquare, ArrowLeftRight, Loader2 } from "lucide-react";
+import { LayoutDashboard, MessageSquare, ArrowLeftRight, Loader2, ScanLine } from "lucide-react";
 import { motion } from "framer-motion";
 import { AIInput } from "@/components/ui/ai-input";
 import { ArenaColumn } from "@/components/arena/ArenaColumn";
@@ -516,6 +516,13 @@ export default function Arena() {
       href: "/chat",
       icon: (
         <MessageSquare className="text-foreground h-5 w-5 flex-shrink-0" />
+      ),
+    },
+    {
+      label: "Strip Scanner",
+      href: "/scanner",
+      icon: (
+        <ScanLine className="text-foreground h-5 w-5 flex-shrink-0" />
       ),
     },
     {

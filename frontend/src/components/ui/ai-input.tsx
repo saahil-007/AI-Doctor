@@ -149,34 +149,34 @@ export function AIInput({
   return (
     <div className={cn("w-full px-3 sm:px-4 pt-2.5 sm:py-4 pb-safe", className)}>
       <div className="max-w-4xl w-full mx-auto space-y-2">
-        {/* Inline Strip Photo Preview Pill */}
+        {/* Inline Visual Symptom Photo Preview */}
         {(attachedImage || isPreparingImage) && (
-          <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
+          <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-blue-50/90 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800">
             {isPreparingImage ? (
-              <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
+              <div className="flex items-center gap-2 text-xs text-blue-700 dark:text-blue-300">
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Preparing strip photo for vision scan...</span>
+                <span>Preparing photo for visual clinical evaluation...</span>
               </div>
             ) : attachedImage ? (
               <>
                 <img
                   src={attachedImage.dataUrl}
-                  alt="Attached medicine strip"
-                  className="h-11 w-11 rounded-lg object-cover border border-emerald-300 dark:border-emerald-700 flex-shrink-0"
+                  alt="Attached symptom photo"
+                  className="h-11 w-11 rounded-lg object-cover border border-blue-300 dark:border-blue-700 flex-shrink-0"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-emerald-900 dark:text-emerald-200 truncate">
-                    Medicine strip ready to evaluate
+                  <div className="text-xs font-semibold text-blue-950 dark:text-blue-100 truncate">
+                    Photo ready for Dr. Vaani&apos;s visual check
                   </div>
-                  <div className="text-[11px] text-emerald-700 dark:text-emerald-300/80 truncate">
-                    Press send to scan salts &amp; cheaper generics, or add a question below
+                  <div className="text-[11px] text-blue-700 dark:text-blue-300/90 truncate">
+                    Add details (e.g. deep foot burn 2 days ago, diabetic) or tap send
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setAttachedImage(null)}
                   aria-label="Remove attached photo"
-                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-full text-emerald-800 dark:text-emerald-200 hover:bg-emerald-200/70 dark:hover:bg-emerald-900/60"
+                  className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-full text-blue-800 dark:text-blue-200 hover:bg-blue-200/70 dark:hover:bg-blue-900/60"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -200,10 +200,10 @@ export function AIInput({
               />
               <button
                 type="button"
-                aria-label="Attach medicine strip photo"
-                title="Attach or snap medicine strip photo"
+                aria-label="Attach wound, burn, or symptom photo"
+                title="Attach photo of a wound, burn, rash, or visible symptom"
                 onClick={() => imageInputRef.current?.click()}
-                className="absolute top-1/2 -translate-y-1/2 left-2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 active:scale-95 transition-all cursor-pointer z-10"
+                className="absolute top-1/2 -translate-y-1/2 left-2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 active:scale-95 transition-all cursor-pointer z-10"
               >
                 <Camera className="w-5 h-5" />
               </button>
@@ -214,7 +214,7 @@ export function AIInput({
             id={id}
             placeholder={
               attachedImage
-                ? "Add an optional question (or tap send to scan)..."
+                ? "Add a note (e.g. how it happened, pain, diabetes) or tap send..."
                 : placeholder
             }
             enterKeyHint="send"

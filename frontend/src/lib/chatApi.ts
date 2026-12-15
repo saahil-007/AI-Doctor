@@ -1,6 +1,16 @@
 import { PatientDetailsData } from "@/components/PatientDetailsForm";
 import { MedicineSafetyItem } from "@/components/MedicineSafetyCard";
 import { MedicineScanResult } from "@/components/MedicineScanCard";
+import { VisualAssessmentResult } from "@/components/VisualAssessmentCard";
+
+export interface TopicShiftInfo {
+  relation: "related_followup" | "related_new_symptom" | "unrelated_topic";
+  is_unrelated: boolean;
+  previous_topic?: string;
+  new_topic?: string;
+  suggested_title?: string;
+  reason?: string;
+}
 
 export interface ConversationSummary {
   id: string;
@@ -17,6 +27,8 @@ export interface PersistedMessageMetadata {
   medicines?: string[];
   medicineSafety?: MedicineSafetyItem[];
   scanResult?: MedicineScanResult;
+  visualAssessment?: VisualAssessmentResult;
+  topicShift?: TopicShiftInfo;
   isMedicalConsultation?: boolean;
   consultationSymptom?: string;
   consultationDetails?: Partial<PatientDetailsData>;
@@ -91,7 +103,12 @@ export async function listConversations(
 export async function createConversation(
   getToken: TokenGetter,
   title = "New Consultation",
-  patientProfile?: Partial<PatientDetailsData>
+  patientProfile?: Partial<PatientDetailsData>,
+  initialMessages?: Array<{
+    role: "user" | "assistant";
+    content: string;
+    metadata?: PersistedMessageMetadata;
+  }>
 ): Promise<ConversationSummary> {
   const res = await fetch("/api/conversations", {
     method: "POST",
@@ -99,6 +116,7 @@ export async function createConversation(
     body: JSON.stringify({
       title,
       patient_profile: patientProfile || {},
+      ...(initialMessages?.length ? { initial_messages: initialMessages } : {}),
     }),
   });
   if (!res.ok) {

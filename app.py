@@ -902,9 +902,11 @@ def initialize_user_context(user_id):
     chat_context[user_id] = {
         "chat_history": deque(maxlen=40),  # Sliding window of recent messages in this chat
         "memory_summary": "",              # Rolling long-term clinical summary (prevents goldfishing)
+        "active_topic": "",                # Primary clinical topic of this thread
         "collected_variables": {},
         "last_consultation_profile": {},   # Persistent patient profile for this chat
         "scanned_medicines": [],           # Medicine strips scanned in this chat
+        "visual_assessments": [],          # Visual symptom / wound / burn evaluations in this chat
         "region_context": {},              # Detected user region + verified local helplines
         "last_medicines": [],
         "current_variable": None,
@@ -1028,6 +1030,20 @@ def get_conversation_memory_prompt(user_id):
         if scan_lines:
             parts.append("Medicine Strips Scanned Earlier in This Chat:\n" + "\n".join(scan_lines))
 
+    visuals = ctx.get("visual_assessments") or []
+    if visuals:
+        vis_lines = []
+        for v in visuals[-4:]:
+            cat = v.get("detected_category", "visual symptom").replace("_", " ")
+            urg = v.get("urgency_label") or v.get("urgency_level") or ""
+            summ = v.get("concise_summary") or ""
+            alert = v.get("patient_risk_alert") or ""
+            vis_lines.append(
+                f"- [{urg}] {cat}: {summ}" + (f" (Risk alert: {alert})" if alert else "")
+            )
+        if vis_lines:
+            parts.append("Visual Symptom / Wound / Burn Assessments Earlier in This Chat:\n" + "\n".join(vis_lines))
+
     region_block = _format_region_helplines_prompt(ctx.get("region_context"))
     if region_block:
         parts.append(region_block)
@@ -1058,6 +1074,7 @@ def _update_rolling_memory_summary(user_id, clerk_user_id=None, conversation_id=
     history = list(ctx.get("chat_history", []))
     profile = ctx.get("last_consultation_profile") or {}
     scanned = ctx.get("scanned_medicines") or []
+    visuals = ctx.get("visual_assessments") or []
 
     ctx["turns_since_summary"] = ctx.get("turns_since_summary", 0) + 1
     existing_summary = (ctx.get("memory_summary") or "").strip()
@@ -1068,23 +1085,26 @@ def _update_rolling_memory_summary(user_id, clerk_user_id=None, conversation_id=
         return existing_summary
 
     new_summary = existing_summary
-    if gemini_model is not None and len(history) >= 2:
+    if gemini_model is not None and (len(history) >= 2 or visuals):
         try:
             recent_transcript = "\n".join(
                 f"{h['role'].upper()}: {str(h['message'])[:650]}" for h in history[-14:]
             )
             profile_str = json.dumps(profile, ensure_ascii=False) if profile else "{}"
             scanned_str = json.dumps(scanned[-4:], ensure_ascii=False) if scanned else "[]"
+            visuals_str = json.dumps(visuals[-3:], ensure_ascii=False) if visuals else "[]"
             summary_prompt = (
                 "Update the concise clinical memory summary for this specific patient chat thread.\n"
                 "Preserve EVERY critical persistent fact so the doctor never forgets:\n"
                 "- Patient demographics (age, gender) and who the patient is\n"
                 "- Allergies, chronic conditions, and medical history\n"
                 "- Symptoms timeline, severity, duration, and changes over time\n"
+                "- Visual wound/burn/skin photo assessments and urgency warnings\n"
                 "- Scanned medicine strips, medicines discussed, dosages, or generics recommended\n"
                 "- Key clinical guidance and open follow-up questions\n\n"
                 f"Existing Summary:\n{existing_summary or '(None yet)'}\n\n"
                 f"Known Patient Profile:\n{profile_str}\n\n"
+                f"Visual Photo Evaluations:\n{visuals_str}\n\n"
                 f"Scanned Strips:\n{scanned_str}\n\n"
                 f"Recent Messages:\n{recent_transcript}\n\n"
                 "Write a tight, factual bullet-point clinical memory summary (max 150 words, plain text, no markdown bolding)."
@@ -1104,6 +1124,10 @@ def _update_rolling_memory_summary(user_id, clerk_user_id=None, conversation_id=
         if profile:
             fallback_bits.append(
                 "Profile: " + ", ".join(f"{k}={v}" for k, v in profile.items() if v)
+            )
+        if visuals:
+            fallback_bits.append(
+                "Visual findings: " + ", ".join(v.get("concise_summary", "")[:120] for v in visuals[-2:] if v.get("concise_summary"))
             )
         if scanned:
             fallback_bits.append(
@@ -1155,9 +1179,99 @@ def _has_established_thread_memory(user_id):
     has_core_profile = bool(profile.get("age") and profile.get("gender"))
     has_summary = bool((ctx.get("memory_summary") or "").strip())
     has_scanned = bool(ctx.get("scanned_medicines"))
+    has_visuals = bool(ctx.get("visual_assessments"))
     # Exclude the single welcome message; check if at least 1 prior consultation/exchange occurred
     assistant_turns = [h for h in ctx.get("chat_history", []) if h.get("role") == "assistant"]
-    return has_core_profile or has_summary or has_scanned or len(assistant_turns) >= 2
+    return has_core_profile or has_summary or has_scanned or has_visuals or len(assistant_turns) >= 2
+
+
+def _classify_topic_relation(user_id, processed_message):
+    """Distinguish whether a new message in an active chat is related follow-up, a clinically related new symptom, or an unrelated topic to avoid clutter."""
+    default_result = {
+        "relation": "related_followup",
+        "is_unrelated": False,
+        "previous_topic": "",
+        "new_topic": "",
+        "suggested_title": "",
+        "reason": "",
+    }
+    if user_id not in chat_context or not processed_message or len(processed_message.strip()) < 4:
+        return default_result
+
+    ctx = chat_context[user_id]
+    # Look at prior turns (excluding the brand-new message just appended)
+    history = list(ctx.get("chat_history", []))
+    prior_user_msgs = [h["message"] for h in history[:-1] if h.get("role") == "user"]
+    prior_summary = (ctx.get("memory_summary") or "").strip()
+    active_topic = (ctx.get("active_topic") or "").strip()
+    visuals = ctx.get("visual_assessments") or []
+
+    # Do not classify on the very first substantive turn of a chat
+    if not prior_user_msgs and not prior_summary and not visuals:
+        return default_result
+
+    # Fast bypass for obvious follow-up cues referring back to the active thread
+    msg_lower = processed_message.lower().strip()
+    if any(re.search(pat, msg_lower) for pat in FOLLOWUP_CUE_PATTERNS) and not _is_different_patient_query(msg_lower):
+        # Still allow classification if the user explicitly pivots ("by the way", "different question", "unrelated", "another question")
+        if not re.search(r"\b(?:by the way|btw|unrelated|different question|another question|completely different|separate question|also can you tell me about|on a different note)\b", msg_lower):
+            return default_result
+
+    if gemini_model is None:
+        return default_result
+
+    try:
+        thread_context_bits = []
+        if active_topic:
+            thread_context_bits.append(f"Primary Topic: {active_topic}")
+        if prior_summary:
+            thread_context_bits.append(f"Clinical Summary: {prior_summary[:550]}")
+        if visuals:
+            last_v = visuals[-1]
+            thread_context_bits.append(f"Visual Case: {last_v.get('concise_summary', '')[:200]}")
+        if prior_user_msgs:
+            thread_context_bits.append("Earlier User Messages: " + " | ".join(m[:160] for m in prior_user_msgs[-3:]))
+
+        prompt = (
+            "You are a clinical conversation router keeping medical chat threads clean and uncluttered.\n"
+            "Compare the EXISTING chat thread topic with the NEW user message and classify their relationship:\n"
+            "- \"related_followup\": Directly continues the existing case (questions about its medicines, dosage, healing, side effects, red flags, clarifying details, or follow-up).\n"
+            "- \"related_new_symptom\": A new symptom that is plausibly clinically connected to the existing case (e.g., fever or red streaks developing after a foot burn, nausea after taking the prescribed antibiotic, dizziness during viral fever).\n"
+            "- \"unrelated_topic\": A completely separate medical issue for a different body system/person (e.g., asking about dandruff, toothache, skincare, or a family member's cold inside a foot-burn wound thread) OR a non-medical off-topic question.\n\n"
+            f"EXISTING THREAD:\n{chr(10).join(thread_context_bits)}\n\n"
+            f"NEW USER MESSAGE:\n{processed_message[:500]}\n\n"
+            "Return ONLY valid JSON (no markdown fences):\n"
+            "{\n"
+            '  "relation": "related_followup" | "related_new_symptom" | "unrelated_topic",\n'
+            '  "previous_topic": short 2-5 word label of the existing thread (e.g. "Foot Burn Wound"),\n'
+            '  "new_topic": short 2-5 word label of the new message (e.g. "Scalp Dandruff"),\n'
+            '  "suggested_title": clean 3-5 word chat title if spun into a new chat,\n'
+            '  "reason": 1 crisp sentence explaining why it is related or separate\n'
+            "}"
+        )
+        generate_content = getattr(gemini_model, 'generate_content')
+        resp = generate_content(prompt)
+        raw = (resp.text if hasattr(resp, "text") and resp.text else "").strip()
+        m = re.search(r'\{.*\}', raw, re.DOTALL)
+        if m:
+            parsed = json.loads(m.group())
+            rel = parsed.get("relation")
+            if rel in ("related_followup", "related_new_symptom", "unrelated_topic"):
+                prev_topic = str(parsed.get("previous_topic") or active_topic or "Current Consultation").strip()[:60]
+                if not active_topic and prev_topic:
+                    ctx["active_topic"] = prev_topic
+                return {
+                    "relation": rel,
+                    "is_unrelated": rel == "unrelated_topic",
+                    "previous_topic": prev_topic,
+                    "new_topic": str(parsed.get("new_topic") or "").strip()[:60],
+                    "suggested_title": str(parsed.get("suggested_title") or parsed.get("new_topic") or "New Consultation").strip()[:80],
+                    "reason": str(parsed.get("reason") or "").strip()[:180],
+                }
+    except Exception as rel_err:
+        logger.warning(f"Topic relation classification skipped: {rel_err}")
+
+    return default_result
 
 
 def _should_answer_as_memory_followup(user_id, processed_message):
@@ -1839,11 +1953,22 @@ def create_user_conversation():
         data = request.get_json(silent=True) or {}
         title = str(data.get("title") or "New Consultation").strip()[:120]
         patient_profile = data.get("patient_profile") if isinstance(data.get("patient_profile"), dict) else {}
+        initial_messages = data.get("initial_messages") if isinstance(data.get("initial_messages"), list) else []
         conversation = neon_db.create_conversation(
             clerk_user_id,
             title=title,
             patient_profile=patient_profile,
         )
+        # Optional seed messages when spinning off an unrelated topic into its own clean chat thread
+        for item in initial_messages[:10]:
+            if isinstance(item, dict) and item.get("role") in ("user", "assistant") and item.get("content"):
+                neon_db.add_message(
+                    clerk_user_id,
+                    conversation["id"],
+                    item["role"],
+                    str(item["content"]),
+                    metadata=item.get("metadata") if isinstance(item.get("metadata"), dict) else {},
+                )
         return jsonify({"conversation": conversation}), 201
     except Exception as exc:
         logger.error(f"Error creating conversation: {exc}")
@@ -2189,6 +2314,88 @@ def chat():
                 ))
             return Response(greeting_response, mimetype='text/plain')
 
+        # Check topic continuity vs. unrelated side-question to avoid cluttering an active medical thread
+        topic_relation = _classify_topic_relation(user_id, processed_message)
+
+        if topic_relation.get("is_unrelated"):
+            # Keep the main thread's rolling clinical memory spotless by popping the unrelated user turn from active memory
+            try:
+                if user_id in chat_context and chat_context[user_id]["chat_history"]:
+                    chat_context[user_id]["chat_history"].pop()
+            except Exception:
+                pass
+
+            # Still respect core patient safety demographics (age, gender, allergies, chronic conditions) if medical,
+            # WITHOUT mixing in unrelated symptoms/wounds/medicines from the earlier topic.
+            core_profile = chat_context.get(user_id, {}).get("last_consultation_profile") or {}
+            safe_demographics = {
+                k: v for k, v in core_profile.items()
+                if k in ("age", "gender", "allergies", "chronic_diseases") and v
+            }
+            demo_text = (
+                "Patient Core Profile (use ONLY for safety checks if relevant): "
+                + ", ".join(f"{k.replace('_', ' ').title()}: {v}" for k, v in safe_demographics.items())
+                if safe_demographics else ""
+            )
+            region_block = _format_region_helplines_prompt(chat_context.get(user_id, {}).get("region_context"))
+
+            unrelated_medicines = []
+            unrelated_safety = []
+            if is_medical_query(processed_message):
+                _, _, unrelated_medicines, unrelated_safety = _get_symptoms_and_medicines(user_id, processed_message)
+
+            if gemini_model is not None:
+                try:
+                    isolated_prompt = (
+                        "You are Dr. Vaani, a caring AI medical assistant.\n"
+                        f"The user asked a NEW, SEPARATE topic (\"{topic_relation.get('new_topic') or 'New Question'}\") inside an existing chat about \"{topic_relation.get('previous_topic') or 'another health issue'}\".\n"
+                        "CRITICAL RULES TO AVOID CLUTTER:\n"
+                        "- Answer this new question clearly, helpfully, and concisely on its own.\n"
+                        "- Do NOT mix in medicines, wounds, or symptoms from the unrelated previous topic.\n"
+                        "- Plain text only (no markdown asterisks or hashes). Respond in the same language as the user.\n"
+                        f"{demo_text}\n"
+                        f"{region_block}\n\n"
+                        f"User's separate question: {original_message}"
+                    )
+                    generate_content = getattr(gemini_model, 'generate_content')
+                    resp = generate_content(isolated_prompt)
+                    isolated_reply = clean_response(resp.text if hasattr(resp, 'text') else str(resp))
+                except Exception as iso_err:
+                    logger.warning(f"Isolated unrelated-topic reply failed: {iso_err}")
+                    isolated_reply = "I can help with this separate topic! Let me know if you'd like to move it into its own clean chat so we don't mix it with your earlier case."
+            else:
+                isolated_reply = "This looks like a separate topic from your earlier consultation. You can also move it to a new chat to keep both threads organized."
+
+            if response_language != 'en':
+                isolated_reply = translate_full_text(isolated_reply, response_language)
+
+            assistant_msg_id = _save_assistant_reply(
+                isolated_reply,
+                metadata={
+                    "currentLanguage": response_language,
+                    "topicShift": topic_relation,
+                    **({"medicines": unrelated_medicines} if unrelated_medicines else {}),
+                    **({"medicineSafety": unrelated_safety} if unrelated_safety else {}),
+                },
+            )
+            if structured:
+                return jsonify(_attach_persistence_meta(
+                    {
+                        "type": "text",
+                        "content": isolated_reply,
+                        "topic_shift": topic_relation,
+                        **({"medicines": unrelated_medicines} if unrelated_medicines else {}),
+                        **({"medicine_safety": unrelated_safety} if unrelated_safety else {}),
+                    },
+                    assistant_msg_id=assistant_msg_id,
+                    user_msg_id=saved_user_msg_id,
+                ))
+            return Response(isolated_reply, mimetype='text/plain')
+
+        # Record the active topic if not yet set
+        if user_id in chat_context and not chat_context[user_id].get("active_topic") and is_medical_query(processed_message):
+            chat_context[user_id]["active_topic"] = _generate_conversation_title(processed_message)
+
         # Production-grade chat continuity: if this thread already has established memory/profile
         # and the user is asking a follow-up (even with medical keywords), answer directly using full memory
         # instead of goldfishing or re-triggering the intake form.
@@ -2348,14 +2555,22 @@ def chat():
             if gemini_model is not None:
                 try:
                     memory_ctx = get_conversation_memory_prompt(user_id)
+                    related_link_note = ""
+                    if topic_relation.get("relation") == "related_new_symptom":
+                        related_link_note = (
+                            f"\nNOTE: The patient reported a new symptom ({topic_relation.get('new_topic') or 'new symptom'}) "
+                            f"that may be clinically connected to their ongoing {topic_relation.get('previous_topic') or 'condition'} "
+                            f"({topic_relation.get('reason') or ''}). Explicitly explain how they may relate and what to watch for.\n"
+                        )
                     followup_prompt = (
                         "You are Dr. Vaani, a caring, highly attentive AI medical doctor. "
                         "Answer the patient's message directly and naturally using ALL facts from their chat memory below "
-                        "(earlier symptoms, age, gender, allergies, chronic conditions, scanned medicine strips, and prior advice). "
+                        "(earlier symptoms, age, gender, allergies, chronic conditions, visual wound/burn assessments, scanned medicine strips, and prior advice). "
                         "NEVER ask again for details already established in this chat. "
                         "If recommending urgent care, emergencies, or doctor consultation, include the relevant verified regional helpline numbers from the region context below when available. "
                         "Keep your response clear, well-structured, plain text (no markdown asterisks or hashes), and medically safe. "
                         f"Respond in the same language as the user's message.\n"
+                        f"{related_link_note}"
                         f"{memory_ctx}\n\n"
                         f"Patient's latest message: {original_message}"
                     )
@@ -2377,10 +2592,16 @@ def chat():
             )
             if response_language != 'en':
                 followup_reply = translate_full_text(followup_reply, response_language)
+            related_meta = (
+                {"topicShift": topic_relation}
+                if topic_relation.get("relation") == "related_new_symptom"
+                else {}
+            )
             assistant_msg_id = _save_assistant_reply(
                 followup_reply,
                 metadata={
                     "currentLanguage": response_language,
+                    **related_meta,
                     **({"medicines": followup_medicines} if followup_medicines else {}),
                     **({"medicineSafety": followup_safety} if followup_safety else {}),
                 },
@@ -2390,6 +2611,7 @@ def chat():
                     {
                         "type": "text",
                         "content": followup_reply,
+                        **({"topic_shift": topic_relation} if topic_relation.get("relation") == "related_new_symptom" else {}),
                         **({"medicines": followup_medicines} if followup_medicines else {}),
                         **({"medicine_safety": followup_safety} if followup_safety else {}),
                     },
@@ -2860,6 +3082,248 @@ def scan_medicine():
     except Exception as e:
         logger.error(f"Error in /scan-medicine: {str(e)}")
         return jsonify({"error": f"Failed to scan medicine: {str(e)}"}), 500
+
+
+@app.route('/analyze-visual', methods=['POST'])
+def analyze_visual_symptom():
+    """Clinical visual triage for wounds, burns, rashes, swelling, eye/skin lesions via Gemini 2.5 Flash Vision."""
+    try:
+        import base64
+
+        image_bytes = None
+        mime_type = "image/jpeg"
+        user_note = ""
+        allergies = ""
+        chronic_diseases = ""
+        age = ""
+        gender = ""
+        user_id = ""
+        conversation_id = ""
+
+        if request.content_type and "multipart/form-data" in request.content_type:
+            file = request.files.get("image")
+            if file:
+                image_bytes = file.read()
+                mime_type = file.mimetype or "image/jpeg"
+            user_note = request.form.get("user_note", "")
+            allergies = request.form.get("allergies", "")
+            chronic_diseases = request.form.get("chronic_diseases", "")
+            age = request.form.get("age", "")
+            gender = request.form.get("gender", "")
+            user_id = request.form.get("user_id", "")
+            conversation_id = request.form.get("conversation_id", "")
+        else:
+            data = request.get_json(silent=True) or {}
+            b64_data = data.get("image_base64", "")
+            if b64_data:
+                if "," in b64_data:
+                    header, b64_data = b64_data.split(",", 1)
+                    if "image/" in header:
+                        mime_type = header.split(";")[0].split(":")[1]
+                image_bytes = base64.b64decode(b64_data)
+            mime_type = data.get("mime_type", mime_type)
+            user_note = str(data.get("user_note") or "").strip()
+            allergies = str(data.get("allergies") or "").strip()
+            chronic_diseases = str(data.get("chronic_diseases") or "").strip()
+            age = str(data.get("age") or "").strip()
+            gender = str(data.get("gender") or "").strip()
+            user_id = str(data.get("user_id") or "").strip()
+            conversation_id = str(data.get("conversation_id") or "").strip()
+
+        if not image_bytes:
+            return jsonify({"error": "Please attach a clear photo of the wound, burn, rash, or visible symptom."}), 400
+
+        allowed_mimes = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/heic", "image/heif"}
+        if mime_type.lower() not in allowed_mimes:
+            mime_type = "image/jpeg"
+        if len(image_bytes) > 4 * 1024 * 1024:
+            return jsonify({"error": "Image is too large (max 4MB). Please retry with a closer photo."}), 413
+
+        if gemini_model is None:
+            return jsonify({"error": "Visual triage is currently unavailable. Please describe your symptoms in text."}), 503
+
+        profile_bits = []
+        if age:
+            profile_bits.append(f"Age: {age}")
+        if gender:
+            profile_bits.append(f"Gender: {gender}")
+        if allergies:
+            profile_bits.append(f"Allergies: {allergies}")
+        if chronic_diseases:
+            profile_bits.append(f"Chronic Conditions: {chronic_diseases}")
+        patient_profile_line = "; ".join(profile_bits) if profile_bits else "Not provided yet"
+
+        visual_prompt = (
+            "You are Dr. Vaani, an emergency-trained clinical visual triage assistant powered by Gemini 2.5 Flash Vision.\n"
+            "Carefully evaluate the attached photo for visible medical concerns such as burns (including deep foot/hand/joint burns), "
+            "deep or open wounds, lacerations, diabetic foot ulcers, skin rashes, swelling, insect bites, bruising, eye redness, or oral lesions.\n\n"
+            f"Patient Context: {patient_profile_line}\n"
+            f"Patient Note: {user_note or '(No additional text note provided)'}\n\n"
+            "CRITICAL CLINICAL SAFETY RULES:\n"
+            "1. If the photo is clearly a MEDICINE STRIP / BLISTER PACK / PILL BOTTLE / PRESCRIPTION rather than a body/symptom photo, "
+            "set \"detected_category\": \"medicine_strip\" and \"is_valid_health_image\": true so the app can route the user to the dedicated Strip Scanner.\n"
+            "2. If the photo is completely unrelated to health or too blurry to evaluate, set \"is_valid_health_image\": false with a helpful tip.\n"
+            "3. NEVER give a definitive diagnosis from a photo alone; describe objective visible features and possible causes clearly.\n"
+            "4. HIGH-RISK ESCALATION: Always set \"urgency_level\": \"emergency\" for deep/charred/white/leathery burns, burns or deep wounds on the foot/hands/face/genitals/major joints, "
+            "deep gaping wounds, heavy bleeding, signs of spreading infection (pus, red streaks, necrosis, black eschar), OR ANY foot wound/burn in a patient with Diabetes or poor circulation!\n"
+            "5. If the patient has Diabetes (in Chronic Conditions or Patient Note) and the image shows a foot/leg wound or burn, populate \"patient_risk_alert\" with a clear, urgent diabetic-foot warning.\n"
+            "6. In \"what_not_to_do\", warn against dangerous home remedies (e.g., never apply ice, toothpaste, butter, raw oil, or pop blisters on burns; never pack deep wounds with unsterile powders).\n"
+            "7. Acknowledge honestly that a 2D smartphone photo cannot measure subsurface burn depth, deep-tissue infection, or microvascular blood flow — especially across darker skin tones.\n\n"
+            "Return ONLY valid JSON (no markdown fences, no commentary) with these exact keys:\n"
+            "{\n"
+            '  "is_valid_health_image": true or false,\n'
+            '  "unreadable_reason": string,\n'
+            '  "detected_category": "wound_or_burn" | "skin_condition" | "swelling_or_injury" | "eye_or_oral" | "medicine_strip" | "other",\n'
+            '  "title": string (short clinical label, e.g. "Deep Burn Wound on Foot"),\n'
+            '  "urgency_level": "emergency" | "urgent_doctor" | "routine_care",\n'
+            '  "urgency_label": string (e.g. "Emergency — Seek ER / Burn Care Now", "See a Doctor Within 24 Hours", or "Home First Aid & Monitor"),\n'
+            '  "visual_findings": array of 2 to 4 crisp objective observations visible in the photo,\n'
+            '  "possible_causes": array of 2 to 3 non-diagnostic possibilities (e.g. "Deep partial-thickness thermal burn"),\n'
+            '  "immediate_first_aid": array of 3 to 5 safe, actionable immediate care steps,\n'
+            '  "what_not_to_do": array of 2 to 4 critical mistakes to avoid,\n'
+            '  "red_flags": array of 3 to 4 warning signs requiring immediate ER care,\n'
+            '  "patient_risk_alert": string (specific alert cross-checking diabetes/allergies/age, or empty string if none),\n'
+            '  "recommended_specialty": string (search-ready doctor specialty, e.g. "emergency room burn wound care hospital", "podiatrist diabetic foot clinic", "dermatologist clinic", "orthopedic doctor"),\n'
+            '  "concise_summary": string (2-sentence plain-English triage summary for chat continuity),\n'
+            '  "clinical_limitation_note": string (1 honest sentence noting 2D photo limits on subsurface depth/perfusion and advising in-person exam)\n'
+            "}"
+        )
+
+        generate_content = getattr(gemini_model, 'generate_content')
+        vision_resp = generate_content([
+            visual_prompt,
+            {"mime_type": mime_type, "data": image_bytes},
+        ])
+        raw_text = (vision_resp.text if hasattr(vision_resp, "text") else str(vision_resp)).strip()
+        json_match = re.search(r'\{.*\}', raw_text, re.DOTALL)
+        if not json_match:
+            return jsonify({"error": "Could not evaluate this photo clearly. Please retake in bright, steady lighting."}), 422
+
+        parsed = json.loads(json_match.group())
+        if parsed.get("is_valid_health_image") is False:
+            return jsonify({
+                "error": parsed.get("unreadable_reason")
+                or "This image does not appear to show a clear health symptom, wound, or injury. Please take a well-lit, focused photo."
+            }), 422
+
+        urgency = parsed.get("urgency_level")
+        if urgency not in ("emergency", "urgent_doctor", "routine_care"):
+            urgency = "urgent_doctor"
+
+        # Safety guardrail: enforce emergency escalation if diabetes + foot/wound/burn detected
+        combined_text = f"{user_note} {chronic_diseases} {parsed.get('title', '')} {parsed.get('concise_summary', '')}".lower()
+        patient_risk_alert = str(parsed.get("patient_risk_alert") or "").strip()
+        if "diabet" in combined_text and any(k in combined_text for k in ("foot", "toe", "heel", "sole", "burn", "ulcer", "wound")):
+            urgency = "emergency"
+            if not patient_risk_alert:
+                patient_risk_alert = (
+                    "High-Risk Diabetic Foot Alert: Because of diabetes, nerve damage and reduced circulation can hide deep tissue injury or infection. "
+                    "Seek immediate in-person evaluation at an ER or diabetic foot/wound clinic today."
+                )
+
+        assessment = {
+            "is_valid_health_image": True,
+            "detected_category": str(parsed.get("detected_category") or "wound_or_burn"),
+            "title": str(parsed.get("title") or "Visual Health Evaluation").strip()[:100],
+            "urgency_level": urgency,
+            "urgency_label": str(
+                parsed.get("urgency_label")
+                or (
+                    "Emergency — Seek ER Care Now"
+                    if urgency == "emergency"
+                    else "See a Doctor Within 24 Hours"
+                    if urgency == "urgent_doctor"
+                    else "Home First Aid & Monitor"
+                )
+            ).strip(),
+            "visual_findings": [str(x).strip() for x in (parsed.get("visual_findings") or []) if str(x).strip()][:5],
+            "possible_causes": [str(x).strip() for x in (parsed.get("possible_causes") or []) if str(x).strip()][:4],
+            "immediate_first_aid": [str(x).strip() for x in (parsed.get("immediate_first_aid") or []) if str(x).strip()][:6],
+            "what_not_to_do": [str(x).strip() for x in (parsed.get("what_not_to_do") or []) if str(x).strip()][:5],
+            "red_flags": [str(x).strip() for x in (parsed.get("red_flags") or []) if str(x).strip()][:5],
+            "patient_risk_alert": patient_risk_alert,
+            "recommended_specialty": str(parsed.get("recommended_specialty") or "emergency room wound care doctor").strip(),
+            "concise_summary": str(parsed.get("concise_summary") or "").strip(),
+            "clinical_limitation_note": str(
+                parsed.get("clinical_limitation_note")
+                or "A standard phone photo only captures surface pixels and cannot measure deep burn depth, sub-surface infection, or blood flow — an in-person clinical exam is essential."
+            ).strip(),
+            "vision_engine": "Gemini 2.5 Flash Vision",
+        }
+
+        # Persist visual assessment into thread memory so follow-up questions in the same chat remember the wound/burn
+        auth_user = get_authenticated_user()
+        clerk_uid = auth_user["user_id"] if auth_user else None
+        mem_key = f"{clerk_uid}:{conversation_id}" if (clerk_uid and conversation_id) else (user_id or None)
+        updated_summary = ""
+        saved_conv_id = conversation_id or None
+
+        if mem_key:
+            if mem_key not in chat_context:
+                initialize_user_context(mem_key)
+            chat_context[mem_key]["visual_assessments"].append(assessment)
+            if not chat_context[mem_key].get("active_topic") and assessment["detected_category"] != "medicine_strip":
+                chat_context[mem_key]["active_topic"] = assessment["title"]
+            add_to_chat_history(mem_key, "user", user_note or f"[Shared photo: {assessment['title']}]")
+            add_to_chat_history(mem_key, "assistant", f"Visual triage ({assessment['urgency_label']}): {assessment['concise_summary']}")
+            updated_summary = _update_rolling_memory_summary(
+                mem_key,
+                clerk_user_id=clerk_uid if (clerk_uid and neon_db.is_db_configured()) else None,
+                conversation_id=conversation_id if (clerk_uid and neon_db.validate_uuid(conversation_id)) else None,
+                force=True,
+            )
+
+        # Save user + assistant visual triage messages to Neon when signed in
+        saved_msg_id = None
+        if clerk_uid and neon_db.is_db_configured():
+            try:
+                if not (saved_conv_id and neon_db.validate_uuid(saved_conv_id)):
+                    created = neon_db.create_conversation(
+                        clerk_uid,
+                        title=assessment["title"] or "Visual Symptom Check",
+                        patient_profile={
+                            k: v for k, v in {
+                                "age": age,
+                                "gender": gender,
+                                "allergies": allergies,
+                                "chronic_diseases": chronic_diseases,
+                            }.items() if v
+                        },
+                    )
+                    saved_conv_id = created["id"]
+                neon_db.add_message(
+                    clerk_uid,
+                    saved_conv_id,
+                    "user",
+                    user_note or f"Uploaded photo for visual evaluation ({assessment['title']})",
+                )
+                saved_a = neon_db.add_message(
+                    clerk_uid,
+                    saved_conv_id,
+                    "assistant",
+                    assessment["concise_summary"] or assessment["title"],
+                    metadata={
+                        "visualAssessment": assessment,
+                        "currentLanguage": "en",
+                    },
+                )
+                if saved_a:
+                    saved_msg_id = saved_a["id"]
+                if updated_summary:
+                    neon_db.update_conversation(clerk_uid, saved_conv_id, summary=updated_summary)
+            except Exception as db_err:
+                logger.warning(f"Failed persisting visual assessment to Neon: {db_err}")
+
+        return jsonify({
+            "assessment": assessment,
+            "memory_summary": updated_summary,
+            **({"conversation_id": saved_conv_id} if saved_conv_id else {}),
+            **({"message_id": saved_msg_id} if saved_msg_id else {}),
+            **({"title": assessment["title"]} if saved_conv_id else {}),
+        })
+    except Exception as e:
+        logger.error(f"Error in /analyze-visual: {str(e)}")
+        return jsonify({"error": f"Failed to evaluate image: {str(e)}"}), 500
 
 
 # ============================================================================

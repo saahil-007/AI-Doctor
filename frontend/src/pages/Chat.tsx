@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
-import { LayoutDashboard, MessageSquare, Settings, Bot, Volume2, VolumeX, ArrowLeftRight, Sparkles, Camera, Users, RotateCcw, Loader2, Stethoscope } from "lucide-react";
+import { LayoutDashboard, MessageSquare, Settings, Bot, Volume2, VolumeX, ArrowLeftRight, Sparkles, ScanLine, Users, RotateCcw, Loader2, Stethoscope, Split, Link2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
 import { AIInput } from "@/components/ui/ai-input";
@@ -10,9 +10,9 @@ import { PatientDetailsForm, PatientDetailsData } from "@/components/PatientDeta
 import { HighlightedMedicalText } from "@/components/HighlightedMedicalText";
 import { MedicineSafetyCard, MedicineSafetyItem } from "@/components/MedicineSafetyCard";
 import { MedicineScanCard, MedicineScanResult } from "@/components/MedicineScanCard";
+import { VisualAssessmentCard, VisualAssessmentResult } from "@/components/VisualAssessmentCard";
 import { RedFlagEscalationCard } from "@/components/RedFlagEscalationCard";
 import { FamilyLockerModal } from "@/components/FamilyLockerModal";
-import { MedicineScannerModal } from "@/components/MedicineScannerModal";
 import { ChatHistorySidebar } from "@/components/ChatHistorySidebar";
 import { OptionalSignInPill, SidebarAccountControl, useAppAuth } from "@/lib/clerkAuth";
 import {
@@ -25,6 +25,8 @@ import {
 import {
   ConversationSummary,
   PersistedMessage,
+  TopicShiftInfo,
+  createConversation,
   deleteConversation,
   getConversation,
   isUuid,
@@ -72,6 +74,8 @@ interface Message {
   medicines?: string[];
   medicineSafety?: MedicineSafetyItem[];
   scanResult?: MedicineScanResult;
+  visualAssessment?: VisualAssessmentResult;
+  topicShift?: TopicShiftInfo;
   attachedImageUrl?: string;
   isMedicalConsultation?: boolean;
   consultationSymptom?: string;
@@ -126,6 +130,8 @@ function toPersistedMessages(convId: string, items: Message[]): PersistedMessage
         medicines: m.medicines,
         medicineSafety: m.medicineSafety,
         scanResult: m.scanResult,
+        visualAssessment: m.visualAssessment,
+        topicShift: m.topicShift,
         isMedicalConsultation: m.isMedicalConsultation,
         consultationSymptom: m.consultationSymptom,
         consultationDetails: m.consultationDetails,
@@ -145,6 +151,8 @@ function mapPersistedMessage(item: PersistedMessage): Message {
     medicines: meta.medicines,
     medicineSafety: meta.medicineSafety,
     scanResult: meta.scanResult,
+    visualAssessment: meta.visualAssessment,
+    topicShift: meta.topicShift,
     isMedicalConsultation: meta.isMedicalConsultation,
     consultationSymptom: meta.consultationSymptom,
     consultationDetails: meta.consultationDetails,
@@ -154,6 +162,7 @@ function mapPersistedMessage(item: PersistedMessage): Message {
 export default function Chat() {
   const { conversationId: routeConversationId } = useParams<{ conversationId?: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const { clerkEnabled, isLoaded: isAuthLoaded, isSignedIn, getToken } = useAppAuth();
 
   const [sessionId, setSessionId] = useState<string>(() => getOrCreateSessionId());
@@ -172,6 +181,7 @@ export default function Chat() {
     }
   });
   const justCreatedConvIdRef = useRef<string | null>(null);
+  const handledScannerHandoffRef = useRef<boolean>(false);
 
   const [messages, setMessages] = useState<Message[]>([DEFAULT_WELCOME_MESSAGE]);
   const [consultationProfile, setConsultationProfile] = useState<Partial<PatientDetailsData> | null>(null);
@@ -181,12 +191,12 @@ export default function Chat() {
   const [familyProfiles, setFamilyProfiles] = useState<FamilyProfile[]>(() => loadFamilyProfiles());
   const [activeProfileId, setActiveProfileIdState] = useState<string | null>(() => getActiveProfileId());
   const [showLockerModal, setShowLockerModal] = useState(false);
-  const [showScannerModal, setShowScannerModal] = useState(false);
   const [open, setOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isMedicalConsultationLoading, setIsMedicalConsultationLoading] = useState(false);
   const [thinkingLabelIndex, setThinkingLabelIndex] = useState(0);
   const [translatingMessageId, setTranslatingMessageId] = useState<string | null>(null);
+  const [movingTopicMsgId, setMovingTopicMsgId] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -634,6 +644,13 @@ export default function Chat() {
       ),
     },
     {
+      label: "Strip Scanner",
+      href: "/scanner",
+      icon: (
+        <ScanLine className="text-emerald-600 dark:text-emerald-400 h-5 w-5 flex-shrink-0" />
+      ),
+    },
+    {
       label: "Arena",
       href: "/arena",
       icon: (
@@ -859,6 +876,7 @@ export default function Chat() {
           role: "assistant",
           content: responseText,
           currentLanguage: detectedLanguage,
+          ...(data.topic_shift ? { topicShift: data.topic_shift as TopicShiftInfo } : {}),
           ...(Array.isArray(data.medicines)
             ? { medicines: data.medicines }
             : extraMedicines?.length
@@ -908,7 +926,155 @@ export default function Chat() {
     }
   };
 
-  const handleInlineStripUpload = async (
+  // Receive scanned medicine handoff when navigating from the dedicated /scanner page
+  useEffect(() => {
+    const state = location.state as {
+      scannedPrompt?: string;
+      scannedResult?: MedicineScanResult;
+    } | null;
+    if (!state?.scannedPrompt || handledScannerHandoffRef.current || !isAuthLoaded) return;
+    handledScannerHandoffRef.current = true;
+
+    const scannedResult = state.scannedResult;
+    const medNames = scannedResult
+      ? [
+          scannedResult.scanned.brand_name,
+          ...scannedResult.equivalents.map((e) => e.name),
+        ].filter(Boolean)
+      : [];
+
+    if (scannedResult) {
+      const brand = scannedResult.scanned.brand_name || "Scanned Medicine";
+      const salts = scannedResult.scanned.compositions.join(" + ");
+      setMemorySummary((prev) => {
+        const note = `Scanned strip: ${brand} (${salts || "unknown salt"})${
+          scannedResult.scanned.therapeutic_use
+            ? ` — ${scannedResult.scanned.therapeutic_use}`
+            : ""
+        }.`;
+        return prev ? `${prev}\n${note}`.slice(-1500) : note;
+      });
+    }
+
+    navigate(location.pathname, { replace: true, state: null });
+    handleSubmit(state.scannedPrompt, medNames);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.state, isAuthLoaded]);
+
+  // Spin off an unrelated topic Q&A pair into its own clean chat thread (works in both Neon & Guest Mode)
+  const handleMoveUnrelatedToNewChat = async (assistantMessageId: string) => {
+    const assistantIdx = messages.findIndex((m) => m.id === assistantMessageId);
+    if (assistantIdx === -1) return;
+    const assistantMsg = messages[assistantIdx];
+    const precedingUserMsg =
+      assistantIdx > 0 && messages[assistantIdx - 1].role === "user"
+        ? messages[assistantIdx - 1]
+        : null;
+
+    const newTitle =
+      assistantMsg.topicShift?.suggested_title ||
+      assistantMsg.topicShift?.new_topic ||
+      "New Consultation";
+
+    const cleanAssistantMsg: Message = {
+      ...assistantMsg,
+      topicShift: undefined,
+    };
+    const movedMessages: Message[] = [
+      DEFAULT_WELCOME_MESSAGE,
+      ...(precedingUserMsg ? [precedingUserMsg] : []),
+      cleanAssistantMsg,
+    ];
+
+    setMovingTopicMsgId(assistantMessageId);
+    try {
+      const coreProfile = getEffectivePatientProfile();
+      const safeCoreProfile = coreProfile
+        ? {
+            age: coreProfile.age,
+            gender: coreProfile.gender,
+            allergies: coreProfile.allergies,
+            chronic_diseases: coreProfile.chronic_diseases,
+          }
+        : undefined;
+
+      if (isSignedIn) {
+        const seedMsgs = [
+          ...(precedingUserMsg
+            ? [{ role: "user" as const, content: precedingUserMsg.content }]
+            : []),
+          {
+            role: "assistant" as const,
+            content: cleanAssistantMsg.content,
+            metadata: {
+              currentLanguage: cleanAssistantMsg.currentLanguage || "en",
+              medicines: cleanAssistantMsg.medicines,
+              medicineSafety: cleanAssistantMsg.medicineSafety,
+            },
+          },
+        ];
+        const created = await createConversation(
+          getToken,
+          newTitle,
+          safeCoreProfile,
+          seedMsgs
+        );
+        justCreatedConvIdRef.current = created.id;
+        setActiveConversationId(created.id);
+        setMessages(movedMessages);
+        setMemorySummary("");
+        setConsultationProfile(safeCoreProfile || null);
+        await refreshConversations(searchQuery);
+        navigate(`/chat/${created.id}`);
+      } else {
+        // Remove the unrelated pair from the old guest thread first so it stays spotless
+        const remainingInOld = messages.filter(
+          (m) => m.id !== assistantMsg.id && m.id !== precedingUserMsg?.id
+        );
+        if (activeConversationId) {
+          upsertGuestConversation(
+            activeConversationId,
+            toPersistedMessages(activeConversationId, remainingInOld),
+            consultationProfile,
+            undefined,
+            memorySummary
+          );
+        }
+
+        const newLocalId = generateLocalId();
+        upsertGuestConversation(
+          newLocalId,
+          toPersistedMessages(newLocalId, movedMessages),
+          safeCoreProfile || null,
+          newTitle,
+          ""
+        );
+        justCreatedConvIdRef.current = newLocalId;
+        setActiveConversationId(newLocalId);
+        setMessages(movedMessages);
+        setMemorySummary("");
+        setConsultationProfile(safeCoreProfile || null);
+        setConversations(listGuestConversations(searchQuery));
+        navigate(`/chat/${newLocalId}`);
+      }
+
+      toast({
+        title: "Moved to a clean new chat",
+        description: `Opened "${newTitle}" so your previous consultation stays uncluttered.`,
+      });
+    } catch {
+      toast({
+        title: "Could not move topic",
+        description: "Please try starting a new chat manually.",
+        variant: "destructive",
+      });
+    } finally {
+      setMovingTopicMsgId(null);
+    }
+  };
+
+  // Visual symptom / wound / burn evaluation directly inside Chat via /api/analyze-visual
+  const handleVisualSymptomUpload = async (
     imageDataUrl: string,
     mimeType: string,
     caption: string
@@ -926,7 +1092,7 @@ export default function Chat() {
     const userMsg: Message = {
       id: Date.now().toString(),
       role: "user",
-      content: caption || "Scanned a medicine strip photo",
+      content: caption || "Shared a photo for visual health evaluation",
       attachedImageUrl: imageDataUrl,
     };
 
@@ -936,7 +1102,7 @@ export default function Chat() {
     try {
       const profile = getEffectivePatientProfile();
       const token = isSignedIn ? await getToken() : null;
-      const response = await fetch("/api/scan-medicine", {
+      const response = await fetch("/api/analyze-visual", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -945,7 +1111,9 @@ export default function Chat() {
         body: JSON.stringify({
           image_base64: imageDataUrl,
           mime_type: mimeType,
-          query: caption || "",
+          user_note: caption || "",
+          age: profile?.age || "",
+          gender: profile?.gender || "",
           allergies: profile?.allergies || "",
           chronic_diseases: profile?.chronic_diseases || "",
           user_id: effectiveConvId || sessionId,
@@ -955,38 +1123,36 @@ export default function Chat() {
 
       const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.error || "Could not evaluate this medicine strip.");
+        throw new Error(data.error || "Could not evaluate this photo clearly.");
       }
 
-      const scanResult = data as MedicineScanResult;
-      const brand = scanResult.scanned.brand_name || "Scanned Medicine";
-      const salts = scanResult.scanned.compositions.join(" + ");
-      const cheapest = scanResult.equivalents[0];
-      const summaryLine = cheapest
-        ? `Evaluated ${brand} (${salts || "active salt"}). Cheaper same-salt alternative: ${cheapest.name} at ₹${cheapest.price}${cheapest.savings_rs > 0 ? ` (saves ₹${cheapest.savings_rs})` : ""}.`
-        : `Evaluated ${brand} (${salts || "active salt"}).`;
+      const assessment = data.assessment as VisualAssessmentResult;
+      if (data.conversation_id) {
+        syncConversationFromResponse(data.conversation_id, data.title || assessment.title);
+      }
+      if (typeof data.memory_summary === "string" && data.memory_summary.trim()) {
+        setMemorySummary(data.memory_summary);
+      } else {
+        setMemorySummary((prev) => {
+          const note = `Visual evaluation (${assessment.urgency_label}): ${assessment.title} — ${assessment.concise_summary}`;
+          return prev ? `${prev}\n${note}`.slice(-1500) : note;
+        });
+      }
 
-      // Record scanned strip in thread memory summary so Dr. Vaani never forgets it
-      setMemorySummary((prev) => {
-        const note = `Scanned strip: ${brand} (${salts || "unknown salt"})${scanResult.scanned.therapeutic_use ? ` — ${scanResult.scanned.therapeutic_use}` : ""}.`;
-        return prev ? `${prev}\n${note}`.slice(-1500) : note;
-      });
-
-      const scanAssistantMsg: Message = {
-        id: (Date.now() + 1).toString(),
+      const visualAssistantMsg: Message = {
+        id: data.message_id || (Date.now() + 1).toString(),
         role: "assistant",
-        content: summaryLine,
+        content: assessment.concise_summary || assessment.title,
         currentLanguage: "en",
-        medicines: [brand, ...scanResult.equivalents.map((e) => e.name)].filter(Boolean),
-        scanResult,
+        visualAssessment: assessment,
       };
 
-      setMessages((prev) => [...prev, scanAssistantMsg]);
+      setMessages((prev) => [...prev, visualAssistantMsg]);
     } catch (err: unknown) {
       const errText =
         err instanceof Error
           ? err.message
-          : "Could not read this strip photo clearly. Try taking a well-lit, close photo of the medicine name and salt composition.";
+          : "Could not evaluate this photo clearly. Try retaking in bright, steady lighting.";
       setMessages((prev) => [
         ...prev,
         {
@@ -1357,11 +1523,11 @@ export default function Chat() {
               </button>
               <button
                 type="button"
-                onClick={() => setShowScannerModal(true)}
-                aria-label="Scan medicine strip"
+                onClick={() => navigate("/scanner")}
+                aria-label="Open Strip Scanner"
                 className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors active:scale-95"
               >
-                <Camera className="h-5 w-5" />
+                <ScanLine className="h-5 w-5" />
               </button>
               <a
                 href={buildNearbyDoctorUrl(regionData)}
@@ -1436,10 +1602,10 @@ export default function Chat() {
 
             <button
               type="button"
-              onClick={() => setShowScannerModal(true)}
+              onClick={() => navigate("/scanner")}
               className="min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors whitespace-nowrap shrink-0"
             >
-              <Camera className="h-3.5 w-3.5" />
+              <ScanLine className="h-3.5 w-3.5" />
               <span>Scan Strip</span>
             </button>
 
@@ -1541,7 +1707,51 @@ export default function Chat() {
                           <span>{message.statusLabel}</span>
                         </div>
                       )}
-                      {message.scanResult ? (
+                      {message.topicShift?.is_unrelated && (
+                        <div className="mb-3 rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-start gap-2 min-w-0">
+                            <Split className="h-4 w-4 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                            <div className="min-w-0 text-xs">
+                              <div className="font-semibold text-amber-950 dark:text-amber-100">
+                                Separate topic: {message.topicShift.new_topic || "New Question"}
+                              </div>
+                              <p className="text-[11px] text-amber-800/90 dark:text-amber-200/80">
+                                Answered cleanly without mixing into your{" "}
+                                {message.topicShift.previous_topic || "current"} consultation.
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={movingTopicMsgId === message.id}
+                            onClick={() => handleMoveUnrelatedToNewChat(message.id)}
+                            className="min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3 py-1.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                          >
+                            {movingTopicMsgId === message.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Split className="h-3.5 w-3.5" />
+                            )}
+                            <span>Move to New Chat</span>
+                          </button>
+                        </div>
+                      )}
+                      {message.topicShift && !message.topicShift.is_unrelated && message.topicShift.relation === "related_new_symptom" && (
+                        <div className="mb-2.5 flex items-center gap-1.5 text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                          <Link2 className="h-3.5 w-3.5 flex-shrink-0" />
+                          <span>
+                            Clinically linked to your {message.topicShift.previous_topic || "ongoing"} case
+                          </span>
+                        </div>
+                      )}
+                      {message.visualAssessment ? (
+                        <VisualAssessmentCard
+                          assessment={message.visualAssessment}
+                          regionData={regionData}
+                          isUpdatingLocation={isUpdatingLocation}
+                          onRequestPreciseLocation={handleRequestPreciseLocation}
+                        />
+                      ) : message.scanResult ? (
                         <MedicineScanCard
                           result={message.scanResult}
                           regionData={regionData}
@@ -1656,7 +1866,7 @@ export default function Chat() {
                       {message.attachedImageUrl && (
                         <img
                           src={message.attachedImageUrl}
-                          alt="Uploaded medicine strip"
+                          alt="Uploaded health photo"
                           className="max-h-48 w-auto rounded-xl border border-blue-400/50 object-contain bg-black/10"
                         />
                       )}
@@ -1717,8 +1927,8 @@ export default function Chat() {
           <AIInput
             enableImageAttach
             onSubmit={(val) => handleSubmit(val)}
-            onSubmitImage={handleInlineStripUpload}
-            placeholder="Describe symptoms or attach a medicine strip photo..."
+            onSubmitImage={handleVisualSymptomUpload}
+            placeholder="Describe symptoms or attach a photo of a wound, burn, or rash..."
           />
         </div>
       </div>
@@ -1731,27 +1941,6 @@ export default function Chat() {
         onSelectProfile={handleSelectFamilyProfile}
         onSaveProfile={handleSaveFamilyProfile}
         onDeleteProfile={handleDeleteFamilyProfile}
-      />
-
-      <MedicineScannerModal
-        open={showScannerModal}
-        allergies={getEffectivePatientProfile()?.allergies || ""}
-        chronicDiseases={getEffectivePatientProfile()?.chronic_diseases || ""}
-        userId={activeConversationId || sessionId}
-        conversationId={isSignedIn ? activeConversationId : null}
-        regionData={regionData}
-        onClose={() => setShowScannerModal(false)}
-        onInsertIntoChat={(summaryText, medNames, scanResult) => {
-          if (scanResult) {
-            const brand = scanResult.scanned.brand_name || "Scanned Medicine";
-            const salts = scanResult.scanned.compositions.join(" + ");
-            setMemorySummary((prev) => {
-              const note = `Scanned strip: ${brand} (${salts || "unknown salt"})${scanResult.scanned.therapeutic_use ? ` — ${scanResult.scanned.therapeutic_use}` : ""}.`;
-              return prev ? `${prev}\n${note}`.slice(-1500) : note;
-            });
-          }
-          handleSubmit(summaryText, medNames);
-        }}
       />
     </div>
   );

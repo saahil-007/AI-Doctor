@@ -180,6 +180,9 @@ export function requestPreciseRegionHelplines(): Promise<RegionHelplinesData> {
  */
 function inferDoctorQueryFromContext(symptomText?: string): string {
   const lower = (symptomText || "").toLowerCase();
+  if (/(burn|deep wound|diabetic foot|ulcer|laceration|bleeding|amputation|necrosis|pus|bite)/i.test(lower)) {
+    return "emergency room wound care burn hospital";
+  }
   if (/(rash|acne|eczema|itch|skin|fungal|hair loss|allergy)/i.test(lower)) {
     return "dermatologist skin doctor clinic";
   }
@@ -215,9 +218,11 @@ function inferDoctorQueryFromContext(symptomText?: string): string {
  */
 export function buildNearbyDoctorUrl(
   regionData?: RegionHelplinesData | null,
-  symptomContext?: string
+  symptomContext?: string,
+  explicitSpecialty?: string
 ): string {
-  const baseQuery = inferDoctorQueryFromContext(symptomContext);
+  const cleanedSpecialty = (explicitSpecialty || "").trim();
+  const baseQuery = cleanedSpecialty || inferDoctorQueryFromContext(symptomContext);
   if (regionData?.coords) {
     const { lat, lng } = regionData.coords;
     return `https://www.google.com/maps/search/${encodeURIComponent(baseQuery)}/@${lat.toFixed(5)},${lng.toFixed(5)},14z`;

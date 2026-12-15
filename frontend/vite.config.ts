@@ -10,8 +10,10 @@ export default defineConfig(({ mode }) => ({
     },
   },
   server: {
-    host: "::",
-    port: 8080,
+    host: "0.0.0.0",
+    port: Number(process.env.PORT) || 3000,
+    strictPort: false,
+    hmr: process.env.DISABLE_HMR === "true" ? false : undefined,
     proxy: {
       '/api/chat': {
         target: 'http://localhost:5000',
@@ -68,6 +70,12 @@ export default defineConfig(({ mode }) => ({
         rewrite: (path) => path.replace(/^\/api/, ''),
       },
       '/api/helplines': {
+        target: 'http://localhost:5000',
+        changeOrigin: true,
+        secure: false,
+        rewrite: (path) => path.replace(/^\/api/, ''),
+      },
+      '/api/analyze-visual': {
         target: 'http://localhost:5000',
         changeOrigin: true,
         secure: false,
